@@ -167,6 +167,6 @@ Windows에서는 호스트 등록, 실행 파일, 사용자 PATH 항목을 제�
 
 - [등록 자료와 제출 순서](./store/README.md)
 - [개인정보처리방침](./PRIVACY.md)
-- [업로드용 ZIP](./release/ai-quota-bar-1.0.0.zip)
+- [업로드용 ZIP](./release/ai-quota-bar-1.0.1.zip)
 
 Chrome 116 이상을 지원합니다. Python 3와 Node.js가 설치된 환경에서 `python3 scripts/package-release.py`를 실행하면 최신 소스의 확장 실행 파일만 포함한 ZIP과 SHA-256 체크섬을 생성합니다. 터미널 도구는 ZIP에 포함되지 않으므로 위의 소스 기반 설치 절차를 이용하세요.

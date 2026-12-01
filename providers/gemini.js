@@ -116,15 +116,20 @@
 
     const tryParse = () => {
       if (sent) return true;
+      if (!chrome.runtime || !chrome.runtime.id) return true;
       attempts++;
       const parsed = parseGeminiUsageDOM();
       if (parsed && (parsed.fiveHour || parsed.weekly)) {
         sent = true;
-        chrome.runtime.sendMessage({
-          type: 'GEMINI_USAGE_PARSED',
-          source: 'usage_page',
-          data: parsed
-        }).catch(() => {});
+        try {
+          chrome.runtime.sendMessage({
+            type: 'GEMINI_USAGE_PARSED',
+            source: 'usage_page',
+            data: parsed
+          }).catch(() => {});
+        } catch {
+          // Extension was reloaded; this orphaned script can no longer message it.
+        }
         return true;
       }
       return attempts >= maxAttempts;

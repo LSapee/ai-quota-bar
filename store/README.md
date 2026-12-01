@@ -4,7 +4,7 @@
 
 | 항목 | 파일 |
 | --- | --- |
-| 확장 프로그램 ZIP | [ai-quota-bar-1.0.0.zip](../release/ai-quota-bar-1.0.0.zip) |
+| 확장 프로그램 ZIP | [ai-quota-bar-1.0.1.zip](../release/ai-quota-bar-1.0.1.zip) |
 | 스토어 아이콘 128×128 | [기존 아이콘](../icons/icon128.png) |
 | 스크린샷·아이콘 안내 | [이미지 자료 안내](assets/README.md) |
 | 등록 문구 | [listing-ko.md](listing-ko.md) |
@@ -17,7 +17,7 @@
 
 1. [개발자 대시보드](https://chrome.google.com/webstore/devconsole)에 등록하고 계정 인증·등록비 결제 등 표시되는 절차를 완료합니다. 개발자 표시명과 공개 연락처를 본인 정보로 입력합니다.
 2. 공개 GitHub 저장소에 `PRIVACY.md`를 올립니다. 로그아웃한 브라우저에서도 열리는 HTTPS 링크를 복사합니다. 문의 이메일은 `dlworhks94@gmail.com`입니다.
-3. 개발자 대시보드에서 새 항목을 만들고 `release/ai-quota-bar-1.0.0.zip`을 업로드합니다. 프로젝트 전체나 `store` 폴더를 ZIP으로 업로드하지 않습니다.
+3. 개발자 대시보드에서 새 항목을 만들고 `release/ai-quota-bar-1.0.1.zip`을 업로드합니다. 프로젝트 전체나 `store` 폴더를 ZIP으로 업로드하지 않습니다.
 4. `listing-ko.md`의 문구, 아이콘, 스크린샷을 입력합니다. 스크린샷은 최소 1장, 최대 5장이고 1280×800 또는 640×400입니다. 홍보 이미지는 선택 사항이며 small 440×280, marquee 1400×560입니다.
 5. `privacy-practices.md`를 참고해 실제 권한과 데이터 사용을 신고하고 공개 개인정보처리방침 URL을 입력합니다.
 6. 테스트 안내에 `reviewer-notes.md`의 영문 내용을 입력합니다. 지원 URL은 실제 공개 저장소의 Issues 주소를 사용합니다.

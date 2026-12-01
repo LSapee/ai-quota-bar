@@ -4,14 +4,12 @@ icons/icon128.png
 icons/icon16.png
 icons/icon48.png
 manifest.json
-offscreen.html
-offscreen.js
 popup.css
 popup.html
 popup.js
 providers/chatgpt.js
 providers/claude.js
 providers/gemini.js
-rules_gemini_iframe.json
 shared/format.js
+shared/gemini-api.js
 shared/ui.js
