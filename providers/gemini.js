@@ -276,7 +276,6 @@
   let currentQuota = null;
   let widget = null;
   let lastSyncAttempt = 0;
-  let postPromptTimer = null;
 
   async function requestGeminiSync(force = false) {
     const now = Date.now();
@@ -352,17 +351,6 @@
         widget.render(currentQuota, currentSettings);
       }
     }, 30000);
-
-    // Refresh quota ~12s after user submits a prompt
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-        const target = e.target;
-        if (target && (target.isContentEditable || target.tagName === 'TEXTAREA')) {
-          clearTimeout(postPromptTimer);
-          postPromptTimer = setTimeout(() => requestGeminiSync(false), 12000);
-        }
-      }
-    }, true);
   }
 
   chrome.runtime.onMessage.addListener((msg) => {

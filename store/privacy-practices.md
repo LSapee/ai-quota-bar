@@ -11,11 +11,11 @@
 | 권한 | 입력할 설명 |
 | --- | --- |
 | storage | Stores the latest per-provider quota, reset timestamps and display preferences locally in the browser. No Chrome sync storage or developer backend is used. |
-| alarms | Schedules periodic Gemini quota refreshes when a Gemini tab is open and that provider is enabled. |
+| alarms | Schedules a periodic background task (minimum 5 minutes) that refreshes Gemini quota when a Gemini tab is open and that provider is enabled, and re-checks the connection to the optional local aiq host. |
 | nativeMessaging | Connects to the optional, separately installed local aiq host to handle quota refresh and read requests. Exchanges quota values and sync status, not service cookies or access tokens. The browser extension remains usable without the local host. |
 | offscreen | Creates an offscreen document with a Gemini usage-page iframe so the packaged content script can parse the rendered quota information without opening a visible tab. |
 | declarativeNetRequest | A static modifyHeaders rule removes X-Frame-Options and Content-Security-Policy response headers for sub_frame requests matching Gemini /usage, enabling the usage page to load in an iframe. The current rule applies to matching subframes, not exclusively extension-initiated requests. No other service responses are modified. |
-| https://gemini.google.com/* | Reads rendered quota values on /usage, locates the quota widget in Gemini pages, and detects an Enter event in the input area to schedule a refresh without recording prompt text. |
+| https://gemini.google.com/* | Reads rendered quota values on /usage and locates the quota widget in Gemini pages. |
 | https://claude.ai/* | Uses the existing login session to retrieve organizations and usage from Claude, then displays quota in the page. The selected organization ID is kept temporarily in page memory. |
 | https://chatgpt.com/* | Temporarily reads the access token from the logged-in session response and uses it only to authenticate the same-provider usage request. Displays the returned quota in the page. The token is not persisted in extension storage. |
 
@@ -35,7 +35,7 @@
 | 인증 정보 | 선택. 로그인 세션을 이용하며 ChatGPT 접근 토큰을 일시적으로 읽고 같은 서비스에 사용합니다. |
 | 웹사이트 콘텐츠 | 선택. 사용량 페이지 텍스트, API 응답과 UI 위치를 위한 DOM을 읽습니다. |
 | 웹 기록 | 선택. 지원 서비스의 현재 URL 및 열린 대상 탭을 확인합니다. 일반 방문 이력은 저장하지 않습니다. |
-| 사용자 활동 | 선택. Gemini 입력 영역의 Enter 키 이벤트로 갱신을 예약합니다. 키 입력 로그나 프롬프트는 저장하지 않습니다. |
+| 사용자 활동 | 미수집. 키 입력이나 프롬프트 입력 이벤트를 감지하지 않습니다. |
 | 금융·결제 / 건강 / 위치 / 개인 통신 | 해당 정보를 수집하기 위한 기능 없음. 사용량 비율은 결제 정보가 아니며 채팅 메시지 내용을 수집하지 않습니다. |
 
 데이터 사용 인증: 사용자 데이터를 판매하거나 승인된 목적 외로 이전하지 않음, 단일 목적과 무관하게 사용하지 않음, 신용도·대출 목적으로 사용하지 않음에 해당합니다. 실제 운영도 이 내용과 일치하도록 유지합니다.
