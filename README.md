@@ -2,6 +2,8 @@
 
 Gemini, Claude, ChatGPT 웹 좌측 하단 프로필 옆에 **5시간 할당량 남은 양(%) + 초기화까지 남은 시간**과 **1주일 할당량 남은 양(%) + 초기화까지 남은 시간**을 2줄로 표시하는 크롬 확장 프로그램입니다.
 
+**Google, Anthropic, OpenAI의 공식 제품이나 제휴 서비스가 아닙니다.** 사용자가 로그인한 각 웹사이트에서 조회할 수 있는 사용량 정보를 가져와 표시하는 독립적인 도구입니다.
+
 [영상 보기 (YouTube)](https://youtu.be/jOX94kBUaLE)
 
 ```text
@@ -17,6 +19,8 @@ Gemini, Claude, ChatGPT 웹 좌측 하단 프로필 옆에 **5시간 할당량 �
 - **Claude / ChatGPT**: 각 서비스의 웹 로그인 세션 API(`/api/organizations/{id}/usage`, `/backend-api/wham/usage`)를 사용하며, 추후 사이트 UI 구조가 바뀌면 `providers/claude.js`, `providers/chatgpt.js`의 앵커 선택자만 손쉽게 조정할 수 있도록 분리되어 있습니다.
 
 ## 터미널에서 조회하기 (aiq)
+
+**aiq를 설치한 뒤에도 최신 사용량을 조회하려면 크롬이 실행 중이어야 합니다.** aiq는 크롬 확장에 연결해 값을 받아옵니다. 크롬을 완전히 종료하면 새 값을 가져올 수 없으며, 이전 저장값이 있을 때만 경고와 함께 보여줍니다. 확장 프로그램 설치만으로 aiq가 자동 설치되지는 않습니다.
 
 `aiq`는 실행 중인 크롬 확장에 사용량 갱신을 요청하고 결과를 터미널에 표시합니다. **크롬 실행, 최신 확장 활성화, 로컬 호스트 설치가 모두 필요합니다.** **macOS 또는 Windows의 Google Chrome**과 **Python 3.9 이상**이 필요합니다. Windows에서는 PowerShell 설치 스크립트를 사용합니다. Windows 지원 코드는 추가되었으며, 실제 Windows·Chrome 환경의 설치 및 연결 검증은 아직 진행하지 않았습니다.
 
