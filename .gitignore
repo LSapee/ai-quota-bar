@@ -13,9 +13,6 @@ Desktop.ini
 /.codex/
 /.agents/
 
-# 개인 작업 메모
-/mac-mini-hermes-claude-brief.md
-
 # 환경 변수 및 인증 정보
 .env
 .env.*
@@ -51,5 +48,13 @@ coverage/
 .nyc_output/
 *.log
 
-# README에서 참조하는 screenshot/, store/, release/는 저장소에 포함합니다.
+# 필요할 때 재생성하는 스토어 이미지 미리보기 및 아이콘 복사본
+/store/assets/*.html
+/store/assets/icon128.png
+
+# README에서 참조하는 screenshot/, store/ 문서, release/는 저장소에 포함합니다.
 # 확장 아이콘, 설치 스크립트, 테스트, webfunc.md도 제외하지 않습니다.
+
+# 주석 대신 작성한 문서.
+webfunc.md
+AGENTS.md
