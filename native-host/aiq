@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import socket
+import sys
+import time
+from pathlib import Path
+
+STATE_DIR = Path(os.environ.get('AIQ_STATE_DIR', '~/.ai-quota')).expanduser()
+SOCKET_PATH = STATE_DIR / 'aiq.sock'
+SNAPSHOT_PATH = STATE_DIR / 'quota.json'
+SOCKET_TIMEOUT_S = 60
+STALE_AFTER_MS = 30 * 60 * 1000
+BAR_WIDTH = 7
+PROVIDER_LABELS = {'gemini': 'Gemini', 'claude': 'Claude', 'chatgpt': 'ChatGPT'}
+EXIT_LIVE = 0
+EXIT_ERROR = 1
+EXIT_CACHED = 2
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def ask_host(cmd):
+    if os.name == 'nt':
+        from aiq_windows import ask_pipe
+        return ask_pipe(STATE_DIR, cmd, SOCKET_TIMEOUT_S)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(SOCKET_TIMEOUT_S)
+        conn.connect(str(SOCKET_PATH))
+        conn.sendall((json.dumps({'cmd': cmd}) + '\n').encode('utf-8'))
+        buffer = b''
+        while b'\n' not in buffer:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            buffer += chunk
+    return json.loads(buffer.decode('utf-8'))
+
+
+def read_saved_snapshot():
+    try:
+        with open(str(SNAPSHOT_PATH), encoding='utf-8') as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return {'ok': True, 'live': False, 'snapshot': saved.get('snapshot') or {}, 'results': {}}
+
+
+def load(cmd):
+    try:
+        response = ask_host(cmd)
+        if response.get('ok'):
+            return response, None
+        warning = f"확장 응답 오류: {response.get('error', 'unknown')}"
+    except FileNotFoundError:
+        warning = '크롬 확장에 연결되지 않았습니다 (크롬 미실행 또는 호스트 미설치)'
+    except ConnectionRefusedError:
+        warning = '크롬 확장 연결이 끊겼습니다 (크롬 미실행)'
+    except (OSError, ValueError) as err:
+        warning = f'호스트 통신 실패: {err}'
+    saved = read_saved_snapshot()
+    return saved, warning
+
+
+def mark_staleness(snapshot):
+    current = now_ms()
+    for entry in (snapshot.get('providers') or {}).values():
+        updated = entry.get('updatedAt')
+        entry['stale'] = not updated or current - updated > STALE_AFTER_MS
+
+
+def format_countdown(reset_at):
+    if not reset_at:
+        return '초기화 미정'
+    try:
+        diff = int(reset_at) - now_ms()
+    except (TypeError, ValueError):
+        return '초기화 미정'
+    if diff <= 0:
+        return '0:00 후'
+    total_minutes = int(-(-diff // 60000))
+    return f'{total_minutes // 60}:{total_minutes % 60:02d} 후'
+
+
+def format_bar(pct):
+    if pct is None:
+        return '·' * BAR_WIDTH
+    filled = max(0, min(BAR_WIDTH, round(pct / 100 * BAR_WIDTH)))
+    return '━' * filled + '─' * (BAR_WIDTH - filled)
+
+
+def format_window(label, window):
+    pct = window.get('remainingPct') if window else None
+    pct = int(round(pct)) if isinstance(pct, (int, float)) else None
+    pct_text = f'{pct:>3}%' if pct is not None else ' --%'
+    countdown = format_countdown(window.get('resetAt')) if window else '--:--'
+    return f'{label} {format_bar(pct)} {pct_text} {countdown:<11}'
+
+
+def format_age(updated_at):
+    if not updated_at:
+        return '미동기화'
+    minutes = int((now_ms() - updated_at) // 60000)
+    return '방금' if minutes < 1 else f'{minutes}분 전'
+
+
+def print_table(response, warning):
+    snapshot = response.get('snapshot') or {}
+    results = response.get('results') or {}
+    providers = snapshot.get('providers') or {}
+    if not providers:
+        print('표시할 데이터가 없습니다.')
+    for name, entry in providers.items():
+        label = PROVIDER_LABELS.get(name, name)
+        line = f"{label:<8} {format_window('5h', entry.get('fiveHour'))}  {format_window('1w', entry.get('weekly'))}"
+        line += f"  ({format_age(entry.get('updatedAt'))})"
+        result = results.get(name)
+        if result and not result.get('ok'):
+            line += f"  ⚠ 새로고침 실패: {result.get('error')}"
+        elif entry.get('stale'):
+            line += '  ⚠ 오래된 값'
+        print(line)
+    if warning:
+        print(f'⚠ {warning}. 마지막 저장값입니다.', file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='aiq', description='AI Quota Bar 사용량 조회')
+    parser.add_argument('--json', action='store_true', help='JSON으로 출력')
+    parser.add_argument('--cached', action='store_true', help='새로고침 없이 확장에 저장된 값만 조회')
+    args = parser.parse_args()
+
+    response, warning = load('get' if args.cached else 'refresh')
+    if response is None:
+        message = warning or '데이터 없음'
+        if args.json:
+            print(json.dumps({'ok': False, 'error': message}, ensure_ascii=False))
+        else:
+            print(f'⚠ {message}. 저장된 값도 없습니다.', file=sys.stderr)
+        return EXIT_ERROR
+
+    mark_staleness(response.get('snapshot') or {})
+    if args.json:
+        output = {
+            'ok': True,
+            'live': bool(response.get('live')) and warning is None,
+            'warning': warning,
+            'providers': (response.get('snapshot') or {}).get('providers') or {},
+            'results': response.get('results') or {},
+        }
+        print(json.dumps(output, ensure_ascii=False, indent=2))
+    else:
+        print_table(response, warning)
+    return EXIT_CACHED if warning else EXIT_LIVE
+
+
+if __name__ == '__main__':
+    sys.exit(main())

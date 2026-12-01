@@ -1,0 +1,204 @@
+/* AI Quota Bar — Inline 2-row widget matching Gemini / Claude / ChatGPT sidebar profile bars */
+
+#ai-quota-bar-widget.aqb-root {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  margin-left: 10px;
+  margin-right: 6px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+  line-height: 1.2;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+  box-sizing: border-box;
+  z-index: 20;
+}
+
+#ai-quota-bar-widget.aqb-root:hover {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+#ai-quota-bar-widget.aqb-root.aqb-light:hover {
+  background-color: rgba(0, 0, 0, 0.05);
+}
+
+#ai-quota-bar-widget.aqb-root.aqb-loading {
+  opacity: 0.6;
+}
+
+/* Fallback floating dock when sidebar profile row isn't detected */
+#ai-quota-bar-widget.aqb-floating-dock {
+  position: fixed;
+  left: 14px;
+  bottom: 66px;
+  flex: none;
+  margin: 0;
+  padding: 7px 10px;
+  background: rgba(30, 31, 32, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(8px);
+  z-index: 9999;
+}
+
+#ai-quota-bar-widget.aqb-floating-dock.aqb-hover-reveal {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0.15s;
+}
+
+#ai-quota-bar-widget.aqb-floating-dock.aqb-hover-reveal.aqb-revealed {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s;
+}
+
+#ai-quota-bar-widget.aqb-floating-dock.aqb-hover-reveal.aqb-revealed.aqb-loading {
+  opacity: 0.6;
+}
+
+#ai-quota-bar-widget.aqb-floating-dock.aqb-light {
+  background: rgba(248, 249, 250, 0.96);
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+}
+
+/* Each quota row: [bar ----] 43% 1:20 후 */
+#ai-quota-bar-widget .aqb-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+#ai-quota-bar-widget .aqb-row-5h {
+  font-size: 12px;
+  color: #e3e3e3;
+}
+
+#ai-quota-bar-widget .aqb-row-1w {
+  font-size: 11px;
+  color: #a8abb0;
+}
+
+#ai-quota-bar-widget.aqb-light .aqb-row-5h {
+  color: #1f1f1f;
+}
+
+#ai-quota-bar-widget.aqb-light .aqb-row-1w {
+  color: #5f6368;
+}
+
+/* Progress bar track (the "----" part) */
+#ai-quota-bar-widget .aqb-track {
+  position: relative;
+  display: inline-block;
+  flex: 1 1 36px;
+  min-width: 24px;
+  max-width: 56px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+#ai-quota-bar-widget.aqb-light .aqb-track {
+  background: rgba(0, 0, 0, 0.12);
+}
+
+#ai-quota-bar-widget .aqb-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  border-radius: 999px;
+  transition: width 0.35s ease, background-color 0.25s ease;
+}
+
+/* Tier colors */
+#ai-quota-bar-widget .aqb-tier-high {
+  background: #8ab4f8;
+}
+
+#ai-quota-bar-widget.aqb-light .aqb-tier-high {
+  background: #1a73e8;
+}
+
+#ai-quota-bar-widget .aqb-tier-mid {
+  background: #fbbc04;
+}
+
+#ai-quota-bar-widget.aqb-light .aqb-tier-mid {
+  background: #e37400;
+}
+
+#ai-quota-bar-widget .aqb-tier-low {
+  background: #f28b82;
+}
+
+#ai-quota-bar-widget.aqb-light .aqb-tier-low {
+  background: #d93025;
+}
+
+#ai-quota-bar-widget .aqb-tier-unknown {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+/* Percentage + Reset countdown */
+#ai-quota-bar-widget .aqb-pct {
+  font-weight: 600;
+  min-width: 30px;
+  text-align: right;
+  letter-spacing: -0.01em;
+}
+
+#ai-quota-bar-widget .aqb-time {
+  opacity: 0.82;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+
+/* Hover tooltip */
+#ai-quota-bar-widget .aqb-tooltip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  display: none;
+  white-space: pre-line;
+  min-width: 220px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #131314;
+  color: #e3e3e3;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  font-size: 11.5px;
+  line-height: 1.5;
+  pointer-events: none;
+  z-index: 10000;
+}
+
+#ai-quota-bar-widget.aqb-light .aqb-tooltip {
+  background: #ffffff;
+  color: #1f1f1f;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+}
+
+#ai-quota-bar-widget:hover .aqb-tooltip {
+  display: block;
+}

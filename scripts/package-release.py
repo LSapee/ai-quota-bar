@@ -1,0 +1,67 @@
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = (
+    'manifest.json', 'background.js', 'offscreen.html', 'offscreen.js',
+    'popup.html', 'popup.css', 'popup.js', 'content.css',
+    'rules_gemini_iframe.json', 'shared/format.js', 'shared/ui.js',
+    'providers/gemini.js', 'providers/claude.js', 'providers/chatgpt.js',
+    'icons/icon16.png', 'icons/icon48.png', 'icons/icon128.png',
+)
+
+
+def validate_release():
+    manifest = json.loads((ROOT / 'manifest.json').read_text())
+    if manifest['manifest_version'] != 3:
+        raise ValueError('Manifest V3 required')
+    if not re.fullmatch(r'\d+(?:\.\d+){0,3}', manifest['version']):
+        raise ValueError('Invalid version')
+    references = [manifest['background']['service_worker'], manifest['action']['default_popup']]
+    references.extend(manifest['icons'].values())
+    references.extend(manifest['action']['default_icon'].values())
+    for entry in manifest['content_scripts']:
+        references.extend(entry.get('js', []) + entry.get('css', []))
+    references.extend(rule['path'] for rule in manifest['declarative_net_request']['rule_resources'])
+    for name in FILES:
+        path = ROOT / name
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f'Missing file or unsupported symlink: {name}')
+        if name.endswith('.html'):
+            references.extend(re.findall(r'(?:src|href)="([^"#:]+)"', path.read_text()))
+        if name.endswith('.js'):
+            subprocess.run(['node', '--check', str(path)], check=True)
+    for name in references:
+        if name not in FILES:
+            raise ValueError(f'Referenced file not packaged: {name}')
+    json.loads((ROOT / 'rules_gemini_iframe.json').read_text())
+    return manifest
+
+
+def package_release():
+    manifest = validate_release()
+    output = ROOT / 'release'
+    output.mkdir(exist_ok=True)
+    archive = output / f"ai-quota-bar-{manifest['version']}.zip"
+    with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as bundle:
+        for name in sorted(FILES):
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o100644 << 16
+            bundle.writestr(info, (ROOT / name).read_bytes())
+    with zipfile.ZipFile(archive) as bundle:
+        if bundle.testzip() is not None or set(bundle.namelist()) != set(FILES):
+            raise ValueError('Archive validation failed')
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (output / f'{archive.name}.sha256').write_text(f'{digest}  {archive.name}\n')
+    (output / 'CONTENTS.txt').write_text('\n'.join(sorted(FILES)) + '\n')
+    print(f'Created {archive.name}: {len(FILES)} files, {archive.stat().st_size} bytes')
+    print(f'SHA-256: {digest}')
+
+
+if __name__ == '__main__':
+    package_release()

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Quota Bar</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div>
+      <h1>AI Quota Bar</h1>
+      <p class="subtitle">좌측 하단 프로필 옆 5시간 · 1주일 할당량</p>
+    </div>
+    <button id="btn-sync-all" class="btn-primary" title="전체 새로고침">새로고침</button>
+  </header>
+
+  <div class="settings">
+    <div class="setting-row">
+      <label for="select-display-mode">표시 기준</label>
+      <select id="select-display-mode">
+        <option value="remaining">남은 양 (%)</option>
+        <option value="used">사용량 (%)</option>
+      </select>
+    </div>
+  </div>
+
+  <main class="cards">
+    <!-- Gemini -->
+    <section class="card" data-provider="gemini">
+      <div class="card-head">
+        <button class="drag-handle" type="button" draggable="true" aria-label="Gemini 순서 변경" title="드래그로 순서 변경 · 위/아래 방향키로 이동">⠿</button>
+        <label class="toggle-label">
+          <input type="checkbox" id="toggle-gemini" />
+          <span class="provider-name">Gemini</span>
+        </label>
+        <div class="card-actions">
+          <button class="btn-ghost btn-sync" data-provider="gemini">동기화</button>
+          <a class="btn-ghost" href="https://gemini.google.com/usage" target="_blank" rel="noopener">사용량 ↗</a>
+        </div>
+      </div>
+      <div class="metrics" id="metrics-gemini">
+        <div class="metric-row">
+          <span class="label">5시간</span>
+          <span class="bar"><span class="fill" data-field="5h-bar"></span></span>
+          <span class="val" data-field="5h-pct">--%</span>
+          <span class="time" data-field="5h-time">--:--</span>
+        </div>
+        <div class="metric-row">
+          <span class="label">1주일</span>
+          <span class="bar"><span class="fill" data-field="1w-bar"></span></span>
+          <span class="val" data-field="1w-pct">--%</span>
+          <span class="time" data-field="1w-time">--:--</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Claude -->
+    <section class="card" data-provider="claude">
+      <div class="card-head">
+        <button class="drag-handle" type="button" draggable="true" aria-label="Claude 순서 변경" title="드래그로 순서 변경 · 위/아래 방향키로 이동">⠿</button>
+        <label class="toggle-label">
+          <input type="checkbox" id="toggle-claude" />
+          <span class="provider-name">Claude</span>
+        </label>
+        <div class="card-actions">
+          <button class="btn-ghost btn-sync" data-provider="claude">동기화</button>
+          <a class="btn-ghost" href="https://claude.ai/settings/usage" target="_blank" rel="noopener">사용량 ↗</a>
+        </div>
+      </div>
+      <div class="metrics" id="metrics-claude">
+        <div class="metric-row">
+          <span class="label">5시간</span>
+          <span class="bar"><span class="fill" data-field="5h-bar"></span></span>
+          <span class="val" data-field="5h-pct">--%</span>
+          <span class="time" data-field="5h-time">--:--</span>
+        </div>
+        <div class="metric-row">
+          <span class="label">1주일</span>
+          <span class="bar"><span class="fill" data-field="1w-bar"></span></span>
+          <span class="val" data-field="1w-pct">--%</span>
+          <span class="time" data-field="1w-time">--:--</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ChatGPT -->
+    <section class="card" data-provider="chatgpt">
+      <div class="card-head">
+        <button class="drag-handle" type="button" draggable="true" aria-label="ChatGPT 순서 변경" title="드래그로 순서 변경 · 위/아래 방향키로 이동">⠿</button>
+        <label class="toggle-label">
+          <input type="checkbox" id="toggle-chatgpt" />
+          <span class="provider-name">ChatGPT</span>
+        </label>
+        <div class="card-actions">
+          <button class="btn-ghost btn-sync" data-provider="chatgpt">동기화</button>
+          <a class="btn-ghost" href="https://chatgpt.com/#settings/Usage" target="_blank" rel="noopener">사용량 ↗</a>
+        </div>
+      </div>
+      <div class="metrics" id="metrics-chatgpt">
+        <div class="metric-row">
+          <span class="label">5시간</span>
+          <span class="bar"><span class="fill" data-field="5h-bar"></span></span>
+          <span class="val" data-field="5h-pct">--%</span>
+          <span class="time" data-field="5h-time">--:--</span>
+        </div>
+        <div class="metric-row">
+          <span class="label">1주일</span>
+          <span class="bar"><span class="fill" data-field="1w-bar"></span></span>
+          <span class="val" data-field="1w-pct">--%</span>
+          <span class="time" data-field="1w-time">--:--</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="status-footer">
+    <p id="status-msg" class="status-msg" role="status"></p>
+  </footer>
+
+  <script src="shared/format.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
