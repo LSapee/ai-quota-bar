@@ -1,0 +1,55 @@
+# 운영체제 및 편집기 파일
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# 로컬 에이전트 설정 (공유 지침 AGENTS.md는 포함)
+/.codex/
+/.agents/
+
+# 개인 작업 메모
+/mac-mini-hermes-claude-brief.md
+
+# 환경 변수 및 인증 정보
+.env
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+
+# Native Messaging 실행 중 생성되는 로컬 상태
+.ai-quota/
+aiq.sock
+quota.json
+*.json.tmp
+
+# Chrome이 압축해제된 확장 폴더에 생성하는 메타데이터
+/_metadata/
+
+# Python 캐시 및 가상환경
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Node.js 의존성 및 테스트 출력
+node_modules/
+coverage/
+.nyc_output/
+*.log
+
+# README에서 참조하는 screenshot/, store/, release/는 저장소에 포함합니다.
+# 확장 아이콘, 설치 스크립트, 테스트, webfunc.md도 제외하지 않습니다.
