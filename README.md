@@ -15,7 +15,7 @@ Gemini, Claude, ChatGPT 웹 좌측 하단 프로필 옆에 **5시간 할당량 �
 
 - **수동 새로고침**: 프로필 옆 위젯을 클릭하면 즉시 다시 동기화합니다.
 - **사용량 페이지 바로가기**: 위젯을 `Shift + 클릭`하면 각 서비스의 공식 사용량 페이지(`gemini.google.com/usage`, `claude.ai/settings/usage`, `chatgpt.com/#settings/Usage`)가 새 탭으로 열립니다.
-- **Gemini 자동 동기화**: Gemini는 공식 사용량 페이지(`gemini.google.com/usage`)를 백그라운드 오프스크린에서 읽어오거나, 사용자가 직접 `/usage` 페이지를 열 때 자동으로 값을 캡처합니다.
+- **Gemini 자동 동기화**: Gemini는 사용량 페이지가 내부적으로 쓰는 요청(`/_/BardChatUi/data/batchexecute`, RPC `qpEbW`)을 로그인 세션으로 직접 호출합니다. 공개 API가 아니어서 실패할 수 있으며, 사용자가 직접 `/usage` 페이지를 열면 화면 값도 자동으로 캡처합니다.
 - **Claude / ChatGPT**: 각 서비스의 웹 로그인 세션 API(`/api/organizations/{id}/usage`, `/backend-api/wham/usage`)를 사용하며, 추후 사이트 UI 구조가 바뀌면 `providers/claude.js`, `providers/chatgpt.js`의 앵커 선택자만 손쉽게 조정할 수 있도록 분리되어 있습니다.
 
 ## 터미널에서 조회하기 (aiq)

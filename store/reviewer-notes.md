@@ -7,14 +7,14 @@ AI Quota Bar displays quota data returned by the user's own signed-in Gemini, Cl
 1. Install the extension in Chrome 116 or later.
 2. Open the relevant provider website and sign in with your own eligible test account. Reload the page after installing the extension.
 3. Open the extension popup. Each service has an enable checkbox, refresh button and usage-page link.
-4. For Claude and ChatGPT, keep a signed-in provider tab open and press its refresh button. For Gemini, try refresh; if the hidden iframe cannot load, visit https://gemini.google.com/usage directly, wait for its usage values to render, and reopen the popup.
+4. Press a service's refresh button. The extension first requests usage from the background with the signed-in session, then falls back to an open signed-in provider tab. For Gemini, if refresh fails, visit https://gemini.google.com/usage directly, wait for its usage values to render, and reopen the popup.
 5. Check that the displayed available windows match the provider's returned data. Missing data is shown as --%, not as zero. The ChatGPT source is /backend-api/wham/usage; this is not a claim to cover all ChatGPT models or API billing balances.
 6. Switch the display mode between remaining and used, reorder cards with their drag handles (or Up/Down arrow keys when focused), and toggle a service's display off and on.
 7. On a supported page, click the quota widget to refresh, or Shift+click to open its usage page. Some layouts may use a floating widget fallback.
 
 Authentication details: ChatGPT's session access token is used temporarily for the same-origin usage request and is not persisted. Claude uses the existing cookie-authenticated session and temporarily caches the selected organization ID in page memory. No developer backend, analytics, advertising or remote extension code is used.
 
-Gemini uses an offscreen iframe and a bundled DOM parser. A static declarativeNetRequest rule removes X-Frame-Options and Content-Security-Policy response headers from matching Gemini /usage sub_frame responses; this rule is not restricted to extension-initiated frames. The provider webpage itself loads its own remote resources in its web origin.
+Gemini reads the request token from the signed-in /app page and calls the same-site usage request used by gemini.google.com/usage. The token is used only for that request and is not persisted. No response headers are modified.
 
 Optional terminal integration: The nativeMessaging permission connects to a separately installed local aiq host. The host is not bundled in the store ZIP and is not required for the browser UI. Messages contain quota values and sync status, not service cookies or access tokens. Installation instructions and platform verification status are in the repository README.
 

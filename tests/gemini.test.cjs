@@ -10,10 +10,14 @@ function setup(now = Date.now()) {
     constructor(...args) { super(...(args.length ? args : [now])); }
     static now() { return now; }
   }
-  const context = vm.createContext({ window, document, Date: FixedDate, location: { pathname: '/' } });
+  const chrome = { runtime: {
+    sendMessage: () => Promise.reject(new Error('no_extension')),
+    onMessage: { addListener() {} }
+  } };
+  const context = vm.createContext({ window, document, chrome, Date: FixedDate, location: { pathname: '/' } });
   vm.runInContext(fs.readFileSync(require.resolve('../shared/format.js'), 'utf8'), context);
   const source = fs.readFileSync(require.resolve('../providers/gemini.js'), 'utf8');
-  const marker = '  // If inside the hidden offscreen iframe, ONLY scrape /usage and stop';
+  const marker = '  // If user directly visits gemini.google.com/usage, scrape passively too';
   assert.ok(source.includes(marker));
   vm.runInContext(source.replace(marker,
     '  window.parsers = { extractPctFromBlock, parseGeminiUsageDOM, parseGeminiResetTime };\n' + marker), context);

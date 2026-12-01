@@ -11,7 +11,7 @@ function setup() {
   let writes = 0;
   let failWrite = false;
   let requestedUrl;
-  let closes = 0;
+  let fetchImpl = async () => { throw new Error('no_network'); };
   const event = () => ({ addListener() {} });
   const chrome = {
     storage: { local: {
@@ -24,7 +24,6 @@ function setup() {
     } },
     tabs: { async query() { return []; }, async sendMessage() {} },
     alarms: { onAlarm: event(), async clear() {}, create() {} },
-    offscreen: { async createDocument() {}, async closeDocument() { closes++; } },
     runtime: {
       getURL: (p) => `chrome-extension://test/${p}`,
       async getContexts() { return [{}]; },
@@ -36,7 +35,11 @@ function setup() {
       async sendMessage(msg) { requestedUrl = msg.url; return { ok: true }; }
     }
   };
-  const context = vm.createContext({ chrome, URL, crypto: { randomUUID },
+  const context = vm.createContext({ chrome, URL, URLSearchParams, crypto: { randomUUID },
+    fetch: (...args) => fetchImpl(...args),
+    importScripts: (...paths) => {
+      for (const p of paths) vm.runInContext(fs.readFileSync(require.resolve(`../${p}`), 'utf8'), context);
+    },
     setTimeout(fn) { const id = Symbol(); timers.set(id, fn); return id; },
     clearTimeout(id) { timers.delete(id); }
   });
@@ -49,7 +52,7 @@ function setup() {
   return { stored, listeners, timers, dispatch,
     run: (code) => vm.runInContext(code, context),
     get writes() { return writes; }, get url() { return requestedUrl; },
-    get closes() { return closes; }, failNextWrite() { failWrite = true; }
+    setFetch(fn) { fetchImpl = fn; }, failNextWrite() { failWrite = true; }
   };
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -79,53 +82,6 @@ test('failed storage write does not poison later writes and returns an error', a
   assert.ok(h.stored.ai_quota_data_v1.chatgpt);
 });
 
-test('matching offscreen response is saved exactly once; other requests are ignored', async () => {
-  const h = setup();
-  const sync = h.run('syncGeminiViaOffscreen()');
-  await flush();
-  const requestId = new URL(h.url).searchParams.get('ai_quota_request');
-  h.dispatch({ type: 'GEMINI_USAGE_PARSED', source: 'offscreen', requestId: 'old', data: quota }, { url: h.url });
-  await flush();
-  assert.equal(h.writes, 0);
-  const replies = h.dispatch({ type: 'GEMINI_USAGE_PARSED', source: 'offscreen', requestId, data: quota }, { url: h.url });
-  const result = await sync;
-  assert.equal(result.ok, true);
-  assert.equal(replies.length, 1);
-  assert.equal(h.writes, 1);
-  assert.equal(h.listeners.size, 1);
-  assert.equal(h.timers.size, 0);
-  assert.equal(h.closes, 1);
-});
-
-test('timeout removes listener; late response cannot change saved data; retry succeeds', async () => {
-  const h = setup();
-  const sync = h.run('syncGeminiViaOffscreen()');
-  await flush();
-  const oldUrl = h.url;
-  for (const timer of [...h.timers.values()]) timer();
-  assert.equal((await sync).error, 'timeout');
-  assert.equal(h.listeners.size, 1);
-  const retry = h.run('syncGeminiViaOffscreen()');
-  await flush();
-  h.dispatch({ type: 'GEMINI_USAGE_PARSED', source: 'offscreen', requestId: new URL(oldUrl).searchParams.get('ai_quota_request'), data: quota }, { url: oldUrl });
-  assert.equal(h.writes, 0);
-  h.dispatch({ type: 'GEMINI_USAGE_PARSED', source: 'offscreen', requestId: new URL(h.url).searchParams.get('ai_quota_request'), data: quota }, { url: h.url });
-  assert.equal((await retry).ok, true);
-  assert.equal(h.writes, 1);
-});
-
-test('passive usage page cannot complete a pending offscreen request', async () => {
-  const h = setup();
-  const sync = h.run('syncGeminiViaOffscreen()');
-  await flush();
-  h.dispatch({ type: 'GEMINI_USAGE_PARSED', source: 'usage_page', data: quota });
-  await flush();
-  assert.equal(h.writes, 1);
-  assert.equal(h.listeners.size, 2);
-  for (const timer of [...h.timers.values()]) timer();
-  assert.equal((await sync).error, 'timeout');
-});
-
 test('unknown providers and empty Gemini responses report failure', async () => {
   const h = setup();
   const replies = h.dispatch({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: 'unknown' });
@@ -133,4 +89,54 @@ test('unknown providers and empty Gemini responses report failure', async () => 
   const empty = h.dispatch({ type: 'GEMINI_USAGE_PARSED', data: {} });
   assert.equal(empty[0].error, 'no_quota_data');
   assert.equal(h.writes, 0);
+});
+
+function geminiFetch(rows, calls = []) {
+  return async (url, init = {}) => {
+    calls.push({ url, init });
+    if (url.endsWith('/app')) {
+      return { ok: true, status: 200, url, text: async () => '{"SNlM0e":"xsrf","cfb2h":"bl-1","FdrFJe":"sid-1"}' };
+    }
+    const payload = JSON.stringify([rows]);
+    const line = JSON.stringify([['wrb.fr', 'qpEbW', payload, null, null, null, 'generic']]);
+    return { ok: true, status: 200, url, text: async () => `)]}'\n\n${line.length}\n${line}\n` };
+  };
+}
+
+test('Gemini syncs in background through the usage RPC without a tab', async () => {
+  const h = setup();
+  const now = Date.now();
+  const sec = (ms) => [Math.floor(ms / 1000), 0];
+  const calls = [];
+  h.setFetch(geminiFetch([
+    [[1, 2, null], 1, 3, sec(now + 7 * 24 * 3600e3), 97, 100],
+    [[1, 2, null], 1, 25, sec(now + 2 * 3600e3), 75, 100],
+    [[1, 1, null], 1, 90, sec(now + 3600e3), 10, 100]
+  ], calls));
+  const replies = h.dispatch({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: 'gemini' });
+  for (let i = 0; i < 10 && !replies.length; i++) await flush();
+  assert.equal(replies[0].ok, true);
+  assert.equal(replies[0].via, 'background');
+  const saved = h.stored.ai_quota_data_v1.gemini;
+  assert.equal(saved.fiveHour.remainingPct, 75);
+  assert.equal(saved.weekly.remainingPct, 97);
+  assert.equal(saved.source, 'background_api');
+  const rpc = calls.find((c) => c.url.includes('batchexecute'));
+  assert.ok(rpc.url.includes('rpcids=qpEbW'));
+  assert.equal(new URLSearchParams(rpc.init.body.toString()).get('at'), 'xsrf');
+});
+
+test('Gemini usage fractions and single windows map to the right slot', () => {
+  const h = setup();
+  const now = 1_900_000_000_000;
+  const api = h.run('AIQuotaGeminiAPI');
+  const q = api.parseQuotaRows([[[[1, 2], 1, 0.4, [Math.floor((now + 3600e3) / 1000), 0]]]], now);
+  assert.equal(q.fiveHour.remainingPct, 60);
+  assert.equal(q.weekly, null);
+  const w = api.parseQuotaRows([[[[1, 2], 1, 10, [Math.floor((now + 48 * 3600e3) / 1000), 0]]]], now);
+  assert.equal(w.weekly.remainingPct, 90);
+  assert.equal(w.fiveHour, null);
+  assert.equal(api.accountPrefix('/u/2/app'), '/u/2');
+  assert.equal(api.accountPrefix('/app'), '');
+  assert.throws(() => api.parseBatchResponse(")]}'\n[[\"wrb.fr\",\"qpEbW\",null,null,null,[7]]]"), /rpc_error_7/);
 });

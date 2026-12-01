@@ -160,10 +160,9 @@
     await loadState();
     if (res && res.ok) {
       setStatus(`${provider.toUpperCase()} 동기화 완료`);
-    } else if (res && res.error === 'no_open_tab') {
-      setStatus(`${provider.toUpperCase()} 탭을 먼저 열어주세요.`);
     } else {
-      setStatus(`${provider.toUpperCase()} 자동 동기화 실패 — 사용량 페이지를 한 번 열어주세요.`);
+      const detail = res && res.error ? ` (${res.error})` : '';
+      setStatus(`${provider.toUpperCase()} 자동 동기화 실패${detail}`);
     }
   }
 

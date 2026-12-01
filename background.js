@@ -1,5 +1,6 @@
 // Background Service Worker (Manifest V3)
-// Handles periodic sync alarms, Gemini offscreen /usage sync, and state storage.
+// Handles periodic sync alarms, direct provider usage sync, and state storage.
+importScripts('shared/gemini-api.js');
 
 const STORAGE_KEY_DATA = 'ai_quota_data_v1';
 const STORAGE_KEY_SETTINGS = 'ai_quota_settings_v1';
@@ -15,9 +16,6 @@ const DEFAULT_SETTINGS = {
   syncIntervalMinutes: 10
 };
 
-const OFFSCREEN_PATH = 'offscreen.html';
-let creatingOffscreen = null;
-let geminiSyncInFlight = null;
 let quotaSaveQueue = Promise.resolve();
 const PROVIDERS = ['gemini', 'claude', 'chatgpt'];
 const TAB_PATTERNS = {
@@ -100,116 +98,6 @@ async function broadcastQuotaUpdate(provider, data) {
   } catch {
     // Ignore tab query errors
   }
-}
-
-async function ensureOffscreenDocument() {
-  const existingContexts = await chrome.runtime.getContexts({
-    contextTypes: ['OFFSCREEN_DOCUMENT'],
-    documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)]
-  });
-  if (existingContexts.length > 0) return;
-
-  if (creatingOffscreen) {
-    await creatingOffscreen;
-    return;
-  }
-
-  creatingOffscreen = chrome.offscreen.createDocument({
-    url: OFFSCREEN_PATH,
-    reasons: ['IFRAME_SCRIPTING'],
-    justification: 'Load gemini.google.com/usage in a hidden iframe to read 5-hour and weekly quota values.'
-  });
-
-  try {
-    await creatingOffscreen;
-  } finally {
-    creatingOffscreen = null;
-  }
-}
-
-async function closeOffscreenDocument() {
-  try {
-    const existingContexts = await chrome.runtime.getContexts({
-      contextTypes: ['OFFSCREEN_DOCUMENT'],
-      documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)]
-    });
-    if (existingContexts.length > 0) {
-      await chrome.offscreen.closeDocument();
-    }
-  } catch {
-    // Ignore close errors
-  }
-}
-
-async function syncGeminiViaOffscreen() {
-  if (geminiSyncInFlight) return geminiSyncInFlight;
-
-  geminiSyncInFlight = (async () => {
-    try {
-      await ensureOffscreenDocument();
-      const requestId = crypto.randomUUID();
-      const usageUrl = new URL('https://gemini.google.com/usage');
-      usageUrl.searchParams.set('ai_quota_request', requestId);
-      const result = await new Promise((resolve) => {
-        let settled = false;
-        const finish = (result) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          chrome.runtime.onMessage.removeListener(listener);
-          resolve(result);
-        };
-        const listener = (msg, sender, sendResponse) => {
-          if (!msg || msg.type !== 'GEMINI_USAGE_PARSED' ||
-              msg.source !== 'offscreen' || msg.requestId !== requestId ||
-              sender.url !== usageUrl.href) return false;
-          // Claim this response once; normal usage-page messages are saved separately.
-          clearTimeout(timer);
-          chrome.runtime.onMessage.removeListener(listener);
-          if (!msg.data || (!msg.data.fiveHour && !msg.data.weekly)) {
-            const failure = { ok: false, error: 'no_quota_data' };
-            sendResponse(failure);
-            finish(failure);
-            return false;
-          }
-          saveProviderQuota('gemini', {
-            ...msg.data,
-            source: 'offscreen',
-            error: null
-          }).then((data) => {
-            const result = { ok: true, data };
-            sendResponse(result);
-            finish(result);
-          }).catch((err) => {
-            const result = { ok: false, error: String(err.message || err) };
-            sendResponse(result);
-            finish(result);
-          });
-          return true;
-        };
-        const timer = setTimeout(() => finish({ ok: false, error: 'timeout' }), 16000);
-        chrome.runtime.onMessage.addListener(listener);
-
-        chrome.runtime.sendMessage({
-          type: 'OFFSCREEN_LOAD_GEMINI_USAGE',
-          url: usageUrl.href
-        }).then((response) => {
-          if (!response || !response.ok) {
-            finish({ ok: false, error: 'offscreen_unreachable' });
-          }
-        }).catch(() => finish({ ok: false, error: 'offscreen_unreachable' }));
-      });
-
-      return result;
-    } catch (err) {
-      return { ok: false, error: String(err && err.message ? err.message : err) };
-    } finally {
-      await closeOffscreenDocument();
-      geminiSyncInFlight = null;
-    }
-  })();
-
-  return geminiSyncInFlight;
 }
 
 function clampPct(value) {
@@ -297,6 +185,12 @@ async function fetchChatGPTUsage() {
   };
 }
 
+const PROVIDER_FETCHERS = {
+  gemini: () => globalThis.AIQuotaGeminiAPI.fetchUsage(''),
+  claude: fetchClaudeUsage,
+  chatgpt: fetchChatGPTUsage
+};
+
 async function syncProviderViaTab(provider) {
   const tabs = await chrome.tabs.query({ url: TAB_PATTERNS[provider] }).catch(() => []);
   const tab = tabs.find((t) => t.id != null);
@@ -311,13 +205,10 @@ async function syncProviderViaTab(provider) {
 
 function syncProviderNow(provider) {
   if (!PROVIDERS.includes(provider)) return Promise.resolve({ ok: false, error: 'invalid_provider' });
-  if (provider === 'gemini') {
-    return syncGeminiViaOffscreen().then((res) => ({ ...res, via: 'offscreen' }));
-  }
   if (providerSyncInFlight[provider]) return providerSyncInFlight[provider];
 
   providerSyncInFlight[provider] = (async () => {
-    const fetcher = provider === 'claude' ? fetchClaudeUsage : fetchChatGPTUsage;
+    const fetcher = PROVIDER_FETCHERS[provider];
     let directError;
     try {
       const parsed = await fetcher();
@@ -463,7 +354,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (settings.enabled.gemini) {
     const geminiTabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' }).catch(() => []);
     if (geminiTabs.length > 0) {
-      await syncGeminiViaOffscreen();
+      await syncProviderNow('gemini');
     }
   }
 });
@@ -519,8 +410,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'GEMINI_USAGE_PARSED') {
-    // Only the matching sync listener handles hidden iframe responses.
-    if (msg.source === 'offscreen') return false;
     if (!msg.data || (!msg.data.fiveHour && !msg.data.weekly)) {
       sendResponse({ ok: false, error: 'no_quota_data' });
       return false;
@@ -533,14 +422,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
       sendResponse({ ok: true, data: saved });
     })().catch((err) => sendResponse({ ok: false, error: String(err.message || err) }));
-    return true;
-  }
-
-  if (msg.type === 'SYNC_GEMINI_NOW') {
-    (async () => {
-      const res = await syncGeminiViaOffscreen();
-      sendResponse(res);
-    })();
     return true;
   }
 

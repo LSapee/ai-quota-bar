@@ -1,6 +1,7 @@
 // Gemini Provider (gemini.google.com)
-// 1) On /usage (both normal tab and offscreen iframe): parses 5-hour & weekly quota + reset times.
-// 2) On main Gemini web UI: injects the 2-row quota bar right next to the bottom-left profile name & plan badge.
+// 1) Fetches live 5-hour & weekly quota via the same-origin Gemini usage RPC.
+// 2) On /usage opened by the user: parses rendered quota as a passive fallback.
+// 3) On main Gemini web UI: injects the 2-row quota bar right next to the bottom-left profile name & plan badge.
 (() => {
   'use strict';
 
@@ -9,8 +10,8 @@
   const USAGE_URL = 'https://gemini.google.com/usage';
   const F = window.AIQuotaFormat;
   const UI = window.AIQuotaUI;
+  const API = globalThis.AIQuotaGeminiAPI;
 
-  const isInIframe = window.top !== window.self;
   const isUsagePage = () => location.pathname.startsWith('/usage');
 
   // ---------------------------------------------------------------------------
@@ -121,8 +122,7 @@
         sent = true;
         chrome.runtime.sendMessage({
           type: 'GEMINI_USAGE_PARSED',
-          source: isInIframe ? 'offscreen' : 'usage_page',
-          requestId: new URL(location.href).searchParams.get('ai_quota_request'),
+          source: 'usage_page',
           data: parsed
         }).catch(() => {});
         return true;
@@ -134,12 +134,6 @@
       if (tryParse()) clearInterval(timer);
     }, 500);
     tryParse();
-  }
-
-  // If inside the hidden offscreen iframe, ONLY scrape /usage and stop
-  if (isInIframe) {
-    if (isUsagePage()) runUsagePageScraper();
-    return;
   }
 
   // If user directly visits gemini.google.com/usage, scrape passively too
@@ -277,18 +271,23 @@
   let widget = null;
   let lastSyncAttempt = 0;
 
-  async function requestGeminiSync(force = false) {
+  async function syncGeminiQuota(force = false) {
     const now = Date.now();
-    if (!force && now - lastSyncAttempt < 60000) return;
+    if (!force && now - lastSyncAttempt < 60000) return { ok: false, error: 'throttled' };
     lastSyncAttempt = now;
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'SYNC_GEMINI_NOW' });
-      if (res && res.ok && res.data) {
-        currentQuota = { ...res.data, updatedAt: Date.now() };
-        renderIfReady();
-      }
-    } catch {
-      // Ignore messaging errors during reload
+      const quota = await API.fetchUsage(API.accountPrefix(location.pathname));
+      const parsed = { ...quota, source: 'gemini_api', error: null };
+      currentQuota = { ...parsed, updatedAt: Date.now() };
+      await chrome.runtime.sendMessage({
+        type: 'SAVE_PROVIDER_QUOTA',
+        provider: PROVIDER,
+        data: parsed
+      }).catch(() => {});
+      renderIfReady();
+      return { ok: true, data: parsed };
+    } catch (err) {
+      return { ok: false, error: String(err && err.message ? err.message : err) };
     }
   }
 
@@ -304,7 +303,7 @@
       widget = UI.createWidget({
         provider: PROVIDER,
         usageUrl: USAGE_URL,
-        onManualRefresh: () => requestGeminiSync(true)
+        onManualRefresh: () => syncGeminiQuota(true)
       });
     }
 
@@ -328,9 +327,9 @@
     renderIfReady();
 
     // Auto-sync on page load if no data yet or stale (> 10 min)
-    const stale = !currentQuota || currentQuota.parserVersion !== GEMINI_PARSER_VERSION || !currentQuota.updatedAt || (Date.now() - currentQuota.updatedAt > 10 * 60000);
+    const stale = !currentQuota || !currentQuota.updatedAt || (Date.now() - currentQuota.updatedAt > 10 * 60000);
     if (stale && currentSettings && currentSettings.enabled && currentSettings.enabled[PROVIDER]) {
-      setTimeout(() => requestGeminiSync(false), 2500);
+      setTimeout(() => syncGeminiQuota(false), 2500);
     }
 
     // Watch DOM mutations (sidebar expand/collapse, SPA route changes)
@@ -353,8 +352,8 @@
     }, 30000);
   }
 
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (!msg) return;
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!msg) return false;
     if (msg.type === 'QUOTA_UPDATED' && msg.provider === PROVIDER) {
       currentQuota = msg.data;
       renderIfReady();
@@ -362,8 +361,10 @@
       currentSettings = msg.settings;
       renderIfReady();
     } else if (msg.type === 'FORCE_SYNC_PROVIDER') {
-      requestGeminiSync(true);
+      syncGeminiQuota(true).then(sendResponse);
+      return true;
     }
+    return false;
   });
 
   init();
