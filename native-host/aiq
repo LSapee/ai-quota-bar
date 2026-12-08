@@ -1,19 +1,56 @@
 #!/usr/bin/env python3
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import csv
+from datetime import datetime, timedelta, timezone
 import json
 import os
-import socket
-import sys
-import time
 from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unicodedata
+from zoneinfo import ZoneInfo
 
 STATE_DIR = Path(os.environ.get('AIQ_STATE_DIR', '~/.ai-quota')).expanduser()
 SOCKET_PATH = STATE_DIR / 'aiq.sock'
 SNAPSHOT_PATH = STATE_DIR / 'quota.json'
+AGY_SNAPSHOT_PATH = STATE_DIR / 'agy.json'
 SOCKET_TIMEOUT_S = 60
+AGY_TIMEOUT_S = 15
+LOCAL_CLI_TIMEOUT_S = 15
 STALE_AFTER_MS = 30 * 60 * 1000
 BAR_WIDTH = 7
-PROVIDER_LABELS = {'gemini': 'Gemini', 'claude': 'Claude', 'chatgpt': 'ChatGPT'}
+AGY_PROVIDERS = ('agy_gemini', 'agy_claude')
+PROVIDER_LABELS = {
+    'gemini': 'Gemini (web)',
+    'claude': 'Claude',
+    'chatgpt': 'ChatGPT',
+    'agy_gemini': 'Gemini (agy)',
+    'agy_claude': 'Claude (agy)',
+}
+LABEL_WIDTH = max(len(label) for label in PROVIDER_LABELS.values())
+AGY_LOGIN_HINTS = ('sign in', 'signin', 'log in', 'login', 'unauthenticated', 'not authenticated')
+UNAVAILABLE_STATUS_TEXT = {
+    'not_installed': '미설치 (agy CLI를 설치해주세요)',
+    'not_logged_in': '미로그인 (agy를 실행해 로그인해주세요)',
+}
+LOCAL_SOURCE_LABELS = {'claude_code': 'Claude Code', 'codex_cli': 'Codex'}
+CLAUDE_USAGE_ARGS = ('-p', '/usage', '--output-format', 'json', '--no-session-persistence', '--safe-mode')
+CLAUDE_WINDOW_RE = re.compile(
+    r'^\s*Current (session|week \(all models\)):\s*(\d+(?:\.\d+)?)% used(?:.*?\bresets\s+(.+?))?\s*$',
+    re.IGNORECASE | re.MULTILINE)
+CLAUDE_RESET_RE = re.compile(
+    r'^(?:([a-z]{3})[a-z]*\s+(\d{1,2})(?:,\s*\d{4})?,?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)(?:\s*\(([^)]+)\))?$',
+    re.IGNORECASE)
+MONTHS = ('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec')
+FIVE_HOUR_MAX_MINS = 6 * 60
+WEEKLY_MAX_MINS = 8 * 24 * 60
 EXIT_LIVE = 0
 EXIT_ERROR = 1
 EXIT_CACHED = 2
@@ -49,6 +86,439 @@ def read_saved_snapshot():
     return {'ok': True, 'live': False, 'snapshot': saved.get('snapshot') or {}, 'results': {}}
 
 
+def read_saved_display_mode():
+    saved = read_saved_snapshot()
+    mode = ((saved or {}).get('snapshot') or {}).get('displayMode')
+    return 'used' if mode == 'used' else 'remaining'
+
+
+def find_cli_bin(cli_name):
+    override = os.environ.get(f'AIQ_{cli_name.upper()}_BIN')
+    if override is not None:
+        override = override.strip()
+        if not override:
+            return None
+        return shutil.which(override) or (override if Path(override).is_file() else None)
+    found = shutil.which(cli_name)
+    if found:
+        return found
+    names = (f'{cli_name}.exe', f'{cli_name}.cmd', cli_name) if os.name == 'nt' else (cli_name,)
+    local_bin = Path('~/.local/bin').expanduser()
+    for name in names:
+        candidate = local_bin / name
+        if candidate.is_file() and (os.name == 'nt' or os.access(str(candidate), os.X_OK)):
+            return str(candidate)
+    return None
+
+
+def find_agy_bin():
+    return find_cli_bin('agy')
+
+
+def parse_iso_ms(value):
+    if not value or not isinstance(value, str):
+        return None
+    iso = value.strip()
+    if not iso:
+        return None
+    if iso.endswith(('Z', 'z')):
+        iso = iso[:-1] + '+00:00'
+    iso = re.sub(r'\.(\d{6})\d+', r'.\1', iso)
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        ts_ms = int(dt.timestamp() * 1000)
+    except (OSError, OverflowError, ValueError):
+        return None
+    return ts_ms if ts_ms > 0 else None
+
+
+def parse_agy_bucket(bucket):
+    if not isinstance(bucket, dict):
+        return None
+    frac = bucket.get('remaining_fraction')
+    if isinstance(frac, bool) or not isinstance(frac, (int, float)):
+        remaining_pct = None
+    else:
+        remaining_pct = max(0, min(100, int(round(frac * 100))))
+    reset_at = parse_iso_ms(bucket.get('reset_time'))
+    if remaining_pct is None and reset_at is None:
+        return None
+    return {'remainingPct': remaining_pct, 'resetAt': reset_at}
+
+
+def parse_agy_usage(payload, updated_at=None):
+    if not isinstance(payload, dict):
+        raise ValueError('invalid_agy_payload')
+    groups = (((payload.get('command') or {}).get('data') or {}).get('groups'))
+    if not isinstance(groups, list):
+        raise ValueError('invalid_agy_groups')
+    parsed = {key: {'fiveHour': None, 'weekly': None} for key in AGY_PROVIDERS}
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        group_name = str(group.get('name') or '').lower()
+        target = 'agy_gemini' if 'gemini' in group_name else ('agy_claude' if 'claude' in group_name else None)
+        for bucket in group.get('buckets') or []:
+            if not isinstance(bucket, dict):
+                continue
+            bucket_id = str(bucket.get('id') or '').lower()
+            bucket_target = target
+            if bucket_target is None:
+                if bucket_id.startswith('gemini-'):
+                    bucket_target = 'agy_gemini'
+                elif bucket_id.startswith(('3p-', 'claude-')):
+                    bucket_target = 'agy_claude'
+            if bucket_target is None:
+                continue
+            win_type = str(bucket.get('window') or '').lower()
+            bucket_name = str(bucket.get('name') or '').lower()
+            if win_type == '5h' or bucket_id.endswith('-5h') or 'five hour' in bucket_name:
+                win_key = 'fiveHour'
+            elif win_type == 'weekly' or bucket_id.endswith('-weekly') or 'weekly' in bucket_name:
+                win_key = 'weekly'
+            else:
+                continue
+            window = parse_agy_bucket(bucket)
+            if window is not None:
+                parsed[bucket_target][win_key] = window
+    ts = now_ms() if updated_at is None else updated_at
+    providers = {}
+    for key in AGY_PROVIDERS:
+        entry = parsed[key]
+        if entry['fiveHour'] is None and entry['weekly'] is None:
+            continue
+        providers[key] = {
+            'fiveHour': entry['fiveHour'],
+            'weekly': entry['weekly'],
+            'updatedAt': ts,
+            'source': 'agy_cli',
+            'error': None,
+        }
+    if not providers:
+        raise ValueError('no_agy_quota_data')
+    return providers
+
+
+def read_saved_agy():
+    try:
+        with open(str(AGY_SNAPSHOT_PATH), encoding='utf-8') as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    providers = saved.get('providers') if isinstance(saved, dict) else None
+    return providers if isinstance(providers, dict) else {}
+
+
+def write_saved_agy(providers):
+    try:
+        STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(STATE_DIR), suffix='.json.tmp')
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+                json.dump({'savedAt': now_ms(), 'providers': providers}, fh, ensure_ascii=False, indent=2)
+            os.replace(str(tmp_path), str(AGY_SNAPSHOT_PATH))
+        finally:
+            tmp_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def decode_agy_json(stdout):
+    text = (stdout or '').strip()
+    if not text:
+        raise ValueError('empty_agy_output')
+    try:
+        return json.loads(text)
+    except ValueError:
+        for line in reversed(text.splitlines()):
+            candidate = line.strip()
+            if candidate.startswith('{'):
+                return json.loads(candidate)
+        raise
+
+
+def agy_failure_fallback(error):
+    saved = read_saved_agy()
+    providers = {}
+    results = {}
+    for key in AGY_PROVIDERS:
+        prev = saved.get(key) if isinstance(saved.get(key), dict) else None
+        providers[key] = dict(prev) if prev else {
+            'fiveHour': None,
+            'weekly': None,
+            'updatedAt': None,
+            'source': 'agy_cli',
+            'error': error,
+        }
+        results[key] = {'ok': False, 'via': 'agy_cli', 'error': error}
+    return providers, results
+
+
+def agy_unavailable(status, error):
+    providers = {}
+    results = {}
+    ts = now_ms()
+    for key in AGY_PROVIDERS:
+        providers[key] = {
+            'fiveHour': None,
+            'weekly': None,
+            'updatedAt': ts,
+            'source': 'agy_cli',
+            'status': status,
+            'error': error,
+        }
+        results[key] = {'ok': False, 'via': 'agy_cli', 'status': status, 'error': error}
+    write_saved_agy(providers)
+    return providers, results
+
+
+def is_agy_login_error(text):
+    lowered = (text or '').lower()
+    return any(hint in lowered for hint in AGY_LOGIN_HINTS)
+
+
+def load_agy(cmd):
+    if cmd == 'get':
+        return read_saved_agy(), {}
+    agy_bin = find_agy_bin()
+    if not agy_bin:
+        return agy_unavailable('not_installed', 'agy_not_found')
+    try:
+        result = subprocess.run(
+            [agy_bin, 'usage', '--json'],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=AGY_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return agy_failure_fallback('timeout')
+    except OSError as err:
+        return agy_failure_fallback(str(err))
+    if result.returncode != 0:
+        if is_agy_login_error(f'{result.stderr}\n{result.stdout}'):
+            return agy_unavailable('not_logged_in', 'agy_not_logged_in')
+        return agy_failure_fallback(f'agy_exit_{result.returncode}')
+    try:
+        payload = decode_agy_json(result.stdout)
+        providers = parse_agy_usage(payload)
+    except ValueError as err:
+        return agy_failure_fallback(str(err))
+    write_saved_agy(providers)
+    results = {key: {'ok': True, 'via': 'agy_cli', 'error': None} for key in providers}
+    return providers, results
+
+
+def attach_agy(response, agy_providers, agy_results):
+    if not agy_providers and not agy_results:
+        return
+    snapshot = dict(response.get('snapshot') or {})
+    providers = dict(snapshot.get('providers') or {})
+    for key in AGY_PROVIDERS:
+        if key in agy_providers:
+            providers[key] = agy_providers[key]
+    snapshot['providers'] = providers
+    response['snapshot'] = snapshot
+    results = dict(response.get('results') or {})
+    results.update(agy_results or {})
+    response['results'] = results
+
+
+def used_window(used_pct, reset_at):
+    return {'remainingPct': max(0, min(100, int(round(100 - used_pct)))), 'resetAt': reset_at}
+
+
+def parse_claude_reset(text, now=None):
+    match = CLAUDE_RESET_RE.match((text or '').strip())
+    if not match:
+        return None
+    month, day, hour, minute, meridiem, zone = match.groups()
+    try:
+        tz = ZoneInfo(zone) if zone else None
+    except (KeyError, ValueError, OSError):
+        tz = None
+    now = now or datetime.now(timezone.utc)
+    local_now = now.astimezone(tz)
+    hour_24 = int(hour) % 12 + (12 if meridiem.lower() == 'pm' else 0)
+    try:
+        base = local_now.replace(tzinfo=tz, hour=hour_24, minute=int(minute or 0), second=0, microsecond=0)
+        if not month:
+            target = base if base.timestamp() > now.timestamp() else base + timedelta(days=1)
+            return int(target.timestamp() * 1000)
+        month_number = MONTHS.index(month.lower()) + 1
+    except ValueError:
+        return None
+    candidates = []
+    for year in (local_now.year - 1, local_now.year, local_now.year + 1):
+        try:
+            candidates.append(base.replace(year=year, month=month_number, day=int(day)).timestamp())
+        except ValueError:
+            continue
+    if not candidates:
+        return None
+    return int(min(candidates, key=lambda ts: abs(ts - now.timestamp())) * 1000)
+
+
+def parse_claude_usage(text):
+    quota = {'fiveHour': None, 'weekly': None}
+    for name, used, reset in CLAUDE_WINDOW_RE.findall(text or ''):
+        key = 'fiveHour' if name.lower() == 'session' else 'weekly'
+        quota[key] = used_window(float(used), parse_claude_reset(reset))
+    return quota
+
+
+def fetch_claude_code(claude_bin):
+    result = subprocess.run(
+        [claude_bin, *CLAUDE_USAGE_ARGS],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=LOCAL_CLI_TIMEOUT_S,
+    )
+    if result.returncode != 0:
+        raise ValueError(f'claude_exit_{result.returncode}')
+    payload = json.loads(result.stdout)
+    if not isinstance(payload, dict) or payload.get('is_error'):
+        raise ValueError('claude_usage_error')
+    return parse_claude_usage(str(payload.get('result') or ''))
+
+
+def parse_codex_limits(result):
+    limits = result.get('rateLimits') if isinstance(result, dict) else None
+    if not isinstance(limits, dict):
+        raise ValueError('invalid_codex_limits')
+    quota = {'fiveHour': None, 'weekly': None}
+    for name, default_mins in (('primary', 300), ('secondary', 10080)):
+        window = limits.get(name)
+        if not isinstance(window, dict) or not isinstance(window.get('usedPercent'), (int, float)):
+            continue
+        mins = window.get('windowDurationMins') or default_mins
+        if mins > WEEKLY_MAX_MINS:
+            continue
+        resets_at = window.get('resetsAt')
+        key = 'fiveHour' if mins <= FIVE_HOUR_MAX_MINS else 'weekly'
+        quota[key] = used_window(window['usedPercent'], int(resets_at * 1000) if resets_at else None)
+    return quota
+
+
+def fetch_codex(codex_bin):
+    proc = subprocess.Popen(
+        [codex_bin, 'app-server'],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+    )
+    timer = threading.Timer(LOCAL_CLI_TIMEOUT_S, proc.terminate)
+    timer.daemon = True
+    timer.start()
+
+    def send(message):
+        proc.stdin.write(json.dumps(message) + '\n')
+        proc.stdin.flush()
+
+    try:
+        send({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'aiq', 'version': '1.0'}}})
+        for line in proc.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(message, dict) or message.get('id') not in (1, 2) or 'method' in message:
+                continue
+            if message.get('error'):
+                raise ValueError('codex_rpc_error')
+            if message['id'] == 2:
+                return parse_codex_limits(message.get('result'))
+            send({'method': 'initialized'})
+            send({'id': 2, 'method': 'account/rateLimits/read'})
+        raise ValueError('codex_no_response')
+    finally:
+        timer.cancel()
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+
+
+LOCAL_CLIS = {
+    'claude': ('claude', 'claude_code', fetch_claude_code),
+    'chatgpt': ('codex', 'codex_cli', fetch_codex),
+}
+
+
+def load_local_cli(provider):
+    cli_name, source, fetch = LOCAL_CLIS[provider]
+    cli_bin = find_cli_bin(cli_name)
+    if not cli_bin:
+        return None, {'ok': False, 'via': source, 'error': f'{cli_name}_not_found'}
+    try:
+        quota = fetch(cli_bin)
+        if not quota['fiveHour'] and not quota['weekly']:
+            raise ValueError('no_quota_data')
+    except subprocess.TimeoutExpired:
+        return None, {'ok': False, 'via': source, 'error': 'timeout'}
+    except (OSError, ValueError) as err:
+        return None, {'ok': False, 'via': source, 'error': str(err)}
+    entry = {**quota, 'updatedAt': now_ms(), 'source': source, 'error': None}
+    return entry, {'ok': True, 'via': source, 'error': None}
+
+
+def load_local_clis():
+    with ThreadPoolExecutor(max_workers=len(LOCAL_CLIS)) as pool:
+        loaded = dict(zip(LOCAL_CLIS, pool.map(load_local_cli, LOCAL_CLIS)))
+    providers = {key: entry for key, (entry, _) in loaded.items() if entry}
+    results = {key: result for key, (_, result) in loaded.items()}
+    return providers, results
+
+
+def unavailable_status(entry):
+    status = entry.get('status') if isinstance(entry, dict) else None
+    return status if status in UNAVAILABLE_STATUS_TEXT else None
+
+
+def order_providers(snapshot):
+    providers = snapshot.get('providers') or {}
+    available = {k: v for k, v in providers.items() if not unavailable_status(v)}
+    unavailable = {k: v for k, v in providers.items() if unavailable_status(v)}
+    snapshot['providers'] = {**available, **unavailable}
+
+
+def chrome_is_running():
+    try:
+        if os.name == 'nt':
+            result = subprocess.run(
+                ['tasklist', '/FI', 'IMAGENAME eq chrome.exe', '/FO', 'CSV', '/NH'],
+                capture_output=True, text=True, timeout=3)
+            if result.returncode != 0:
+                return None
+            return any(row and row[0].lower() == 'chrome.exe'
+                       for row in csv.reader(result.stdout.splitlines()))
+        pattern = 'Google Chrome' if sys.platform == 'darwin' else 'chrome|google-chrome|chromium|chromium-browser'
+        result = subprocess.run(['pgrep', '-x', '-u', str(os.getuid()), pattern], capture_output=True, timeout=3)
+        return {0: True, 1: False}.get(result.returncode)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
 def load(cmd):
     try:
         response = ask_host(cmd)
@@ -56,13 +526,16 @@ def load(cmd):
             return response, None
         warning = f"확장 응답 오류: {response.get('error', 'unknown')}"
     except FileNotFoundError:
-        warning = '크롬 확장에 연결되지 않았습니다 (크롬 미실행 또는 호스트 미설치)'
+        warning = '크롬 확장에 연결되지 않았습니다 (확장 및 호스트 설치 상태를 확인해주세요)'
     except ConnectionRefusedError:
-        warning = '크롬 확장 연결이 끊겼습니다 (크롬 미실행)'
+        warning = '크롬 확장 연결이 끊겼습니다 (확장을 새로고침해주세요)'
     except (OSError, ValueError) as err:
         warning = f'호스트 통신 실패: {err}'
-    saved = read_saved_snapshot()
-    return saved, warning
+    if chrome_is_running() is False:
+        warning = '크롬 브라우저가 열려있지 않아서 받아오지 못합니다'
+    if cmd == 'get':
+        return read_saved_snapshot(), warning
+    return None, warning
 
 
 def mark_staleness(snapshot):
@@ -92,12 +565,19 @@ def format_bar(pct):
     return '━' * filled + '─' * (BAR_WIDTH - filled)
 
 
-def format_window(label, window):
+def pad_display(text, width):
+    cols = sum(2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1 for ch in text)
+    return text + ' ' * max(0, width - cols)
+
+
+def format_window(label, window, display_mode='remaining'):
     pct = window.get('remainingPct') if window else None
     pct = int(round(pct)) if isinstance(pct, (int, float)) else None
+    if pct is not None and display_mode == 'used':
+        pct = 100 - pct
     pct_text = f'{pct:>3}%' if pct is not None else ' --%'
     countdown = format_countdown(window.get('resetAt')) if window else '--:--'
-    return f'{label} {format_bar(pct)} {pct_text} {countdown:<11}'
+    return f'{label} {format_bar(pct)} {pct_text} {pad_display(countdown, 12)}'
 
 
 def format_age(updated_at):
@@ -107,16 +587,23 @@ def format_age(updated_at):
     return '방금' if minutes < 1 else f'{minutes}분 전'
 
 
-def print_table(response, warning):
+def print_table(response, warning, cached_fallback=True):
     snapshot = response.get('snapshot') or {}
     results = response.get('results') or {}
     providers = snapshot.get('providers') or {}
+    display_mode = snapshot.get('displayMode', 'remaining')
+    print('사용량' if display_mode == 'used' else '남은 양')
     if not providers:
         print('표시할 데이터가 없습니다.')
     for name, entry in providers.items():
         label = PROVIDER_LABELS.get(name, name)
-        line = f"{label:<8} {format_window('5h', entry.get('fiveHour'))}  {format_window('1w', entry.get('weekly'))}"
-        line += f"  ({format_age(entry.get('updatedAt'))})"
+        status = unavailable_status(entry)
+        if status:
+            print(f"{label:<{LABEL_WIDTH}} {UNAVAILABLE_STATUS_TEXT[status]}")
+            continue
+        line = f"{label:<{LABEL_WIDTH}} {format_window('5h', entry.get('fiveHour'), display_mode)}  {format_window('1w', entry.get('weekly'), display_mode)}"
+        local_source = LOCAL_SOURCE_LABELS.get(entry.get('source'))
+        line += f"  ({format_age(entry.get('updatedAt'))}{f', {local_source}' if local_source else ''})"
         result = results.get(name)
         if result and not result.get('ok'):
             line += f"  ⚠ 새로고침 실패: {result.get('error')}"
@@ -124,7 +611,8 @@ def print_table(response, warning):
             line += '  ⚠ 오래된 값'
         print(line)
     if warning:
-        print(f'⚠ {warning}. 마지막 저장값입니다.', file=sys.stderr)
+        suffix = '. 마지막 저장값입니다.' if cached_fallback else ''
+        print(f'⚠ {warning}{suffix}', file=sys.stderr)
 
 
 def main():
@@ -133,28 +621,69 @@ def main():
     parser.add_argument('--cached', action='store_true', help='새로고침 없이 확장에 저장된 값만 조회')
     args = parser.parse_args()
 
-    response, warning = load('get' if args.cached else 'refresh')
+    cmd = 'get' if args.cached else 'refresh'
+    agy_box = {'providers': {}, 'results': {}}
+
+    def fetch_agy():
+        agy_box['providers'], agy_box['results'] = load_agy(cmd)
+
+    agy_thread = threading.Thread(target=fetch_agy, daemon=True)
+    agy_thread.start()
+    response, warning = load(cmd)
+    local_providers, local_results = {}, {}
+    if response is None and cmd == 'refresh':
+        local_providers, local_results = load_local_clis()
+    agy_thread.join()
+
+    agy_providers = agy_box['providers']
+    agy_results = agy_box['results']
+    agy_available = (
+        bool(agy_providers)
+        if cmd == 'get'
+        else any(item.get('ok') for item in agy_results.values())
+    )
+    cached_fallback = response is not None and not response.get('live') and warning is not None
+
     if response is None:
-        message = warning or '데이터 없음'
-        if args.json:
-            print(json.dumps({'ok': False, 'error': message}, ensure_ascii=False))
-        else:
-            print(f'⚠ {message}. 저장된 값도 없습니다.', file=sys.stderr)
-        return EXIT_ERROR
+        if not agy_available and not local_providers:
+            message = warning or '데이터 없음'
+            if args.json:
+                print(json.dumps({'ok': False, 'error': message}, ensure_ascii=False))
+            else:
+                print(f'⚠ {message}', file=sys.stderr)
+            return EXIT_ERROR
+        response = {
+            'ok': True,
+            'live': cmd == 'refresh',
+            'snapshot': {
+                'displayMode': read_saved_display_mode(),
+                'providers': local_providers,
+            },
+            'results': local_results,
+        }
+        if cmd == 'get':
+            cached_fallback = True
+        elif len(local_providers) == len(LOCAL_CLIS):
+            warning = None
+
+    attach_agy(response, agy_providers, agy_results)
+    response['snapshot'] = response.get('snapshot') or {}
+    order_providers(response['snapshot'])
 
     mark_staleness(response.get('snapshot') or {})
     if args.json:
         output = {
             'ok': True,
-            'live': bool(response.get('live')) and warning is None,
+            'live': bool(response.get('live')) and not cached_fallback,
             'warning': warning,
+            'displayMode': (response.get('snapshot') or {}).get('displayMode', 'remaining'),
             'providers': (response.get('snapshot') or {}).get('providers') or {},
             'results': response.get('results') or {},
         }
         print(json.dumps(output, ensure_ascii=False, indent=2))
     else:
-        print_table(response, warning)
-    return EXIT_CACHED if warning else EXIT_LIVE
+        print_table(response, warning, cached_fallback=cached_fallback)
+    return EXIT_CACHED if cached_fallback else EXIT_LIVE
 
 
 if __name__ == '__main__':

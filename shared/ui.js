@@ -6,7 +6,7 @@ window.AIQuotaUI = (() => {
   'use strict';
 
   const WIDGET_ID = 'ai-quota-bar-widget';
-  const HOVER_REFRESH_COOLDOWN_MS = 30000;
+  const HOVER_REFRESH_COOLDOWN_MS = 5000;
   const F = window.AIQuotaFormat;
 
   function detectLightTheme(el) {
@@ -76,7 +76,7 @@ window.AIQuotaUI = (() => {
     root.appendChild(tooltip);
 
     let refreshInFlight = false;
-    let lastRefreshAt = 0;
+    let lastRefreshAt = -Infinity;
 
     const runRefresh = () => {
       if (refreshInFlight || typeof onManualRefresh !== 'function') return;
@@ -168,6 +168,7 @@ window.AIQuotaUI = (() => {
   let hoverListening = false;
   let hoverRaf = 0;
   let hoverHideTimer = null;
+  let hoverRefreshTimer = null;
   let lastPointer = null;
 
   function resolveSidebar(sidebarEl) {
@@ -227,9 +228,19 @@ window.AIQuotaUI = (() => {
         widgetEl.style.left = `${Math.max(8, hot.left)}px`;
         widgetEl.style.bottom = `${Math.max(8, window.innerHeight - hot.top + HOVER_GAP_PX)}px`;
         widgetEl.classList.add('aqb-revealed');
-        if (typeof widgetEl.__aqbHoverRefresh === 'function') widgetEl.__aqbHoverRefresh();
+      }
+      if (typeof widgetEl.__aqbHoverRefresh === 'function') widgetEl.__aqbHoverRefresh();
+      if (!hoverRefreshTimer) {
+        hoverRefreshTimer = setTimeout(() => {
+          hoverRefreshTimer = null;
+          evaluateHover();
+        }, HOVER_REFRESH_COOLDOWN_MS);
       }
       return;
+    }
+    if (hoverRefreshTimer) {
+      clearTimeout(hoverRefreshTimer);
+      hoverRefreshTimer = null;
     }
     if (!widgetEl.classList.contains('aqb-revealed') || hoverHideTimer) return;
     hoverHideTimer = setTimeout(() => {

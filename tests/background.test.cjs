@@ -140,3 +140,73 @@ test('Gemini usage fractions and single windows map to the right slot', () => {
   assert.equal(api.accountPrefix('/app'), '');
   assert.throws(() => api.parseBatchResponse(")]}'\n[[\"wrb.fr\",\"qpEbW\",null,null,null,[7]]]"), /rpc_error_7/);
 });
+
+test('live refresh waits for the five-second limit then fetches fresh data', async () => {
+  const h = setup();
+  await h.run(`
+    Date.now = () => 100000;
+    let syncCalls = 0;
+    syncProviderNow = async () => { syncCalls++; return { ok: true, via: 'test' }; };
+    refreshEnabledProviders();
+  `);
+  const initial = h.run('syncCalls');
+  assert.ok(initial > 0);
+  const pending = h.run('Date.now = () => 104999; refreshEnabledProviders()');
+  await flush();
+  assert.equal(h.run('syncCalls'), initial);
+  h.run('Date.now = () => 105000');
+  for (const [id, fn] of [...h.timers]) { h.timers.delete(id); fn(); }
+  const fresh = await pending;
+  assert.equal(h.run('syncCalls'), initial * 2);
+  assert.ok(Object.values(fresh.results).every(result => result.ok && result.via === 'test'));
+});
+
+test('CLI snapshot carries dashboard display mode without changing canonical percentages', () => {
+  const h = setup();
+  const snapshot = h.run(`buildQuotaSnapshot({gemini: {fiveHour: {remainingPct: 75}}}, {
+    enabled: {gemini: true}, providerOrder: ['gemini'], displayMode: 'used'
+  })`);
+  assert.equal(snapshot.displayMode, 'used');
+  assert.equal(snapshot.providers.gemini.fiveHour.remainingPct, 75);
+  assert.equal(h.run('buildQuotaSnapshot({}, DEFAULT_SETTINGS)').displayMode, 'remaining');
+});
+
+test('hover, popup and CLI share one pending provider refresh using the active tab', async () => {
+  const h = setup();
+  h.stored.ai_quota_settings_v1 = { enabled: { gemini: true, claude: false, chatgpt: false } };
+  h.run(`
+    let tabRequests = 0;
+    let selectedTab;
+    let finishTab;
+    chrome.tabs.query = async () => [{id: 1, active: false}, {id: 2, active: true}];
+    chrome.tabs.sendMessage = async (id, msg) => {
+      if (msg.type !== 'FORCE_SYNC_PROVIDER') return;
+      tabRequests++;
+      selectedTab = id;
+      return new Promise(resolve => { finishTab = resolve; });
+    };
+  `);
+  const hover = h.dispatch({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: 'gemini' });
+  const popup = h.dispatch({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: 'gemini' });
+  const cli = h.run('refreshEnabledProviders()');
+  await flush();
+  assert.equal(h.run('tabRequests'), 1);
+  assert.equal(h.run('selectedTab'), 2);
+  await h.run(`saveProviderQuota('gemini', {fiveHour: {remainingPct: 42}}).then(data => finishTab({ok: true, data}))`);
+  const result = await cli;
+  await flush();
+  assert.equal(result.snapshot.providers.gemini.fiveHour.remainingPct, 42);
+  assert.equal(hover[0].data.fiveHour.remainingPct, 42);
+  assert.equal(popup[0].data.fiveHour.remainingPct, 42);
+});
+
+test('Gemini tab failure does not silently fetch a different default account', async () => {
+  const h = setup();
+  h.run(`chrome.tabs.query = async () => [{id: 2, active: true}];
+    chrome.tabs.sendMessage = async () => ({ok: false, error: 'signed_out'});`);
+  let requests = 0;
+  h.setFetch(async () => { requests++; throw new Error('unexpected'); });
+  const result = await h.run("syncProviderNow('gemini')");
+  assert.equal(result.error, 'signed_out');
+  assert.equal(requests, 0);
+});

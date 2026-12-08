@@ -18,6 +18,7 @@
     if (cachedOrgId) return cachedOrgId;
     const res = await fetch('https://claude.ai/api/organizations', {
       credentials: 'include',
+      cache: 'no-store',
       headers: { Accept: 'application/json' }
     });
     if (!res.ok) throw new Error(`org_http_${res.status}`);
@@ -33,9 +34,18 @@
 
   async function syncClaudeQuota() {
     try {
+      return await chrome.runtime.sendMessage({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: PROVIDER });
+    } catch (err) {
+      return { ok: false, error: String(err && err.message ? err.message : err) };
+    }
+  }
+
+  async function fetchAndSaveClaudeQuota() {
+    try {
       const orgId = await fetchClaudeOrgId();
       const res = await fetch(`https://claude.ai/api/organizations/${encodeURIComponent(orgId)}/usage`, {
         credentials: 'include',
+        cache: 'no-store',
         headers: { Accept: 'application/json' }
       });
       if (!res.ok) throw new Error(`usage_http_${res.status}`);
@@ -60,14 +70,15 @@
         error: null
       };
 
-      currentQuota = { ...parsed, updatedAt: Date.now() };
-      await chrome.runtime.sendMessage({
+      const saved = await chrome.runtime.sendMessage({
         type: 'SAVE_PROVIDER_QUOTA',
         provider: PROVIDER,
         data: parsed
-      }).catch(() => {});
+      });
+      if (!saved || !saved.ok) throw new Error((saved && saved.error) || 'quota_save_failed');
+      currentQuota = saved.data;
       renderIfReady();
-      return { ok: true, data: parsed };
+      return { ok: true, data: saved.data };
     } catch (err) {
       return { ok: false, error: String(err && err.message ? err.message : err) };
     }
@@ -168,7 +179,7 @@
       currentSettings = msg.settings;
       renderIfReady();
     } else if (msg.type === 'FORCE_SYNC_PROVIDER') {
-      syncClaudeQuota().then(sendResponse);
+      fetchAndSaveClaudeQuota().then(sendResponse);
       return true;
     }
     return false;

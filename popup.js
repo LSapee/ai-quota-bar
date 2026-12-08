@@ -7,6 +7,7 @@
   let state = { settings: null, data: {} };
 
   let settingsSaveQueue = Promise.resolve();
+  let storageRevision = 0;
 
   function providerOrder() {
     const saved = Array.isArray(state.settings.providerOrder) ? state.settings.providerOrder : [];
@@ -130,7 +131,9 @@
 
   async function loadState() {
     await settingsSaveQueue;
+    const revision = storageRevision;
     const res = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
+    if (revision !== storageRevision) return loadState();
     if (res && res.ok) {
       state = { settings: res.settings, data: res.data || {} };
       renderAll();
@@ -165,6 +168,19 @@
       setStatus(`${provider.toUpperCase()} 자동 동기화 실패${detail}`);
     }
   }
+
+  function handleStorageChange(changes, areaName) {
+    if (areaName !== 'local') return;
+    const dataChange = changes.ai_quota_data_v1;
+    const settingsChange = changes.ai_quota_settings_v1;
+    if (!dataChange && !settingsChange) return;
+    storageRevision++;
+    if (dataChange) state.data = dataChange.newValue || {};
+    if (settingsChange) state.settings = settingsChange.newValue || null;
+    renderAll();
+  }
+
+  chrome.storage.onChanged.addListener(handleStorageChange);
 
   document.addEventListener('DOMContentLoaded', async () => {
     await loadState();

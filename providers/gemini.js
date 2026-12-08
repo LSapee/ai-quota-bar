@@ -281,16 +281,25 @@
     if (!force && now - lastSyncAttempt < 60000) return { ok: false, error: 'throttled' };
     lastSyncAttempt = now;
     try {
+      return await chrome.runtime.sendMessage({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: PROVIDER });
+    } catch (err) {
+      return { ok: false, error: String(err && err.message ? err.message : err) };
+    }
+  }
+
+  async function fetchAndSaveGeminiQuota() {
+    try {
       const quota = await API.fetchUsage(API.accountPrefix(location.pathname));
       const parsed = { ...quota, source: 'gemini_api', error: null };
-      currentQuota = { ...parsed, updatedAt: Date.now() };
-      await chrome.runtime.sendMessage({
+      const saved = await chrome.runtime.sendMessage({
         type: 'SAVE_PROVIDER_QUOTA',
         provider: PROVIDER,
         data: parsed
-      }).catch(() => {});
+      });
+      if (!saved || !saved.ok) throw new Error((saved && saved.error) || 'quota_save_failed');
+      currentQuota = saved.data;
       renderIfReady();
-      return { ok: true, data: parsed };
+      return { ok: true, data: saved.data };
     } catch (err) {
       return { ok: false, error: String(err && err.message ? err.message : err) };
     }
@@ -366,7 +375,7 @@
       currentSettings = msg.settings;
       renderIfReady();
     } else if (msg.type === 'FORCE_SYNC_PROVIDER') {
-      syncGeminiQuota(true).then(sendResponse);
+      fetchAndSaveGeminiQuota().then(sendResponse);
       return true;
     }
     return false;

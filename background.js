@@ -25,7 +25,7 @@ const TAB_PATTERNS = {
 };
 const NATIVE_HOST_NAME = 'com.aiquotabar.host';
 const NATIVE_RECONNECT_MS = 60000;
-const LIVE_REFRESH_TTL_MS = 30000;
+const LIVE_REFRESH_TTL_MS = 5000;
 const PROVIDER_SYNC_TIMEOUT_MS = 20000;
 const NATIVE_COMMANDS = ['get', 'refresh'];
 let nativePort = null;
@@ -193,7 +193,8 @@ const PROVIDER_FETCHERS = {
 
 async function syncProviderViaTab(provider) {
   const tabs = await chrome.tabs.query({ url: TAB_PATTERNS[provider] }).catch(() => []);
-  const tab = tabs.find((t) => t.id != null);
+  const tab = tabs.filter((t) => t.id != null)
+    .sort((a, b) => Number(b.active) - Number(a.active) || (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
   if (!tab) return { ok: false, error: 'no_open_tab' };
   try {
     const res = await chrome.tabs.sendMessage(tab.id, { type: 'FORCE_SYNC_PROVIDER' });
@@ -208,6 +209,9 @@ function syncProviderNow(provider) {
   if (providerSyncInFlight[provider]) return providerSyncInFlight[provider];
 
   providerSyncInFlight[provider] = (async () => {
+    const tabRes = await syncProviderViaTab(provider);
+    if (tabRes && tabRes.ok) return { ...tabRes, via: 'tab' };
+    if (provider === 'gemini' && tabRes.error !== 'no_open_tab') return tabRes;
     const fetcher = PROVIDER_FETCHERS[provider];
     let directError;
     try {
@@ -218,8 +222,6 @@ function syncProviderNow(provider) {
     } catch (err) {
       directError = errorText(err);
     }
-    const tabRes = await syncProviderViaTab(provider);
-    if (tabRes && tabRes.ok) return { ...tabRes, via: 'tab' };
     return {
       ok: false,
       via: 'none',
@@ -253,7 +255,7 @@ function buildQuotaSnapshot(data, settings) {
       error: entry.error || null
     };
   }
-  return { generatedAt: Date.now(), providers };
+  return { generatedAt: Date.now(), displayMode: settings.displayMode === 'used' ? 'used' : 'remaining', providers };
 }
 
 async function refreshEnabledProviders() {
@@ -262,10 +264,8 @@ async function refreshEnabledProviders() {
   const results = {};
   await Promise.all(targets.map(async (provider) => {
     const last = lastLiveRefreshAt[provider] || 0;
-    if (Date.now() - last < LIVE_REFRESH_TTL_MS) {
-      results[provider] = { ok: true, via: 'recent', skipped: true };
-      return;
-    }
+    const waitMs = LIVE_REFRESH_TTL_MS - (Date.now() - last);
+    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
     const res = await withTimeout(syncProviderNow(provider), PROVIDER_SYNC_TIMEOUT_MS, 'timeout');
     if (res.ok) lastLiveRefreshAt[provider] = Date.now();
     results[provider] = { ok: !!res.ok, via: res.via || null, error: res.ok ? null : (res.error || 'unknown') };
