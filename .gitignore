@@ -52,7 +52,7 @@ coverage/
 /store/assets/*.html
 /store/assets/icon128.png
 
-# README에서 참조하는 screenshot/, release/와 공개 링크가 필요한 PRIVACY.md는 저장소에 포함합니다.
+# 공개 문서(README, PRIVACY, docs/)와 release/는 저장소에 포함합니다.
 # 확장 아이콘, 설치 스크립트, 테스트도 제외하지 않습니다.
 
 # 로컬에서만 보는 문서 (함수 설명, 에이전트 지침, 스토어 등록 자료)
