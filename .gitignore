@@ -9,7 +9,7 @@ Desktop.ini
 *.swo
 *~
 
-# 로컬 에이전트 설정 (공유 지침 AGENTS.md는 포함)
+# 로컬 에이전트 설정
 /.codex/
 /.agents/
 
@@ -52,9 +52,10 @@ coverage/
 /store/assets/*.html
 /store/assets/icon128.png
 
-# README에서 참조하는 screenshot/, store/ 문서, release/는 저장소에 포함합니다.
-# 확장 아이콘, 설치 스크립트, 테스트, webfunc.md도 제외하지 않습니다.
+# README에서 참조하는 screenshot/, release/와 공개 링크가 필요한 PRIVACY.md는 저장소에 포함합니다.
+# 확장 아이콘, 설치 스크립트, 테스트도 제외하지 않습니다.
 
-# 주석 대신 작성한 문서.
-webfunc.md
-AGENTS.md
+# 로컬에서만 보는 문서 (함수 설명, 에이전트 지침, 스토어 등록 자료)
+/webfunc.md
+/AGENTS.md
+/store/**/*.md
