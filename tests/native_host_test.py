@@ -1,8 +1,10 @@
+import hashlib
 import json
 import io
 from datetime import datetime, timezone
 from contextlib import redirect_stderr, redirect_stdout
 import runpy
+from string import Formatter
 from unittest import mock
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import select
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -18,6 +21,7 @@ from multiprocessing import Pipe
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'native-host'))
+import aiq_messages
 import aiq_windows
 
 
@@ -127,17 +131,130 @@ class PipeProtocolTests(unittest.TestCase):
                     stream.close()
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'macOS installer')
+class InstallerTests(unittest.TestCase):
+    EXTENSION_ID = 'abcdefghijklmnop' * 2
+    STORE_ORIGIN = 'chrome-extension://ichlhjfankdhehghcggkfbleepcogoml/'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / 'home dir'
+        self.home.mkdir()
+        self.archive = Path(tmp.name) / 'source.tar.gz'
+        with tarfile.open(str(self.archive), 'w:gz') as bundle:
+            bundle.add(str(ROOT / 'native-host'), arcname='ai-quota-bar-main/native-host')
+        self.state = self.home / '.ai-quota'
+        self.cli = self.home / '.local/bin/aiq'
+        self.manifest = (self.home / 'Library/Application Support/Google/Chrome/NativeMessagingHosts'
+                         / 'com.aiquotabar.host.json')
+        self.env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'SHELL': '/bin/zsh', 'LANG': 'en_US.UTF-8',
+                    'AIQ_ARCHIVE_URL': self.archive.as_uri(), 'AIQ_AGY_BIN': '', 'AIQ_CLAUDE_BIN': '',
+                    'AIQ_CODEX_BIN': '', 'PYTHONDONTWRITEBYTECODE': '1'}
+
+    def install(self, *args, **env):
+        script = (ROOT / 'scripts/install-native-host.sh').read_text()
+        return subprocess.run(['/bin/sh', '-s', '--', *args], input=script, capture_output=True, text=True,
+                              cwd=str(self.home), env={**self.env, **env}, timeout=30)
+
+    def origins(self):
+        return set(json.loads(self.manifest.read_text())['allowed_origins'])
+
+    def test_piped_install_connects_updates_and_uninstalls(self):
+        for _ in range(2):
+            result = self.install(self.EXTENSION_ID)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Installed.', result.stdout)
+        manifest = json.loads(self.manifest.read_text())
+        self.assertEqual(self.origins(), {self.STORE_ORIGIN, f'chrome-extension://{self.EXTENSION_ID}/'})
+        self.assertEqual(self.cli.resolve(), (self.state / 'app/aiq').resolve())
+        self.assertEqual((self.home / '.zshrc').read_text().count('.local/bin'), 1)
+        self.assertEqual(list(self.state.glob('download.*')), [])
+
+        host = subprocess.Popen([manifest['path']], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=self.env)
+        try:
+            deadline = time.monotonic() + 5
+            while not (self.state / 'aiq.sock').exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+            cli = subprocess.Popen([str(self.cli), '--json'], stdout=subprocess.PIPE, text=True, env=self.env)
+            length = struct.unpack('=I', host.stdout.read(4))[0]
+            request = json.loads(host.stdout.read(length))
+            payload = json.dumps({'id': request['id'], 'ok': True, 'live': True,
+                                  'snapshot': {'providers': {}}, 'results': {}}).encode()
+            host.stdin.write(struct.pack('=I', len(payload)) + payload)
+            host.stdin.flush()
+            out, _ = cli.communicate(timeout=5)
+            self.assertTrue(json.loads(out)['live'])
+        finally:
+            host.stdin.close()
+            host.wait(timeout=5)
+            host.stdout.close()
+
+        self.assertEqual(self.install('--uninstall').returncode, 0)
+        self.assertFalse(self.manifest.exists() or self.cli.is_symlink() or (self.state / 'app').exists())
+        self.assertTrue((self.state / 'quota.json').exists())
+
+    def test_standalone_install_lets_store_extension_connect_later(self):
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.origins(), {self.STORE_ORIGIN})
+        marker = self.state / 'extension-connected'
+        self.assertFalse(marker.exists())
+        run = subprocess.run([str(self.cli)], capture_output=True, text=True, env=self.env, timeout=10)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn('No usage source found', run.stderr)
+
+        host = subprocess.run([json.loads(self.manifest.read_text())['path'], self.STORE_ORIGIN],
+                              stdin=subprocess.DEVNULL, capture_output=True, env=self.env, timeout=10)
+        self.assertEqual(host.returncode, 0, host.stderr)
+        self.assertTrue(marker.exists())
+
+    def test_update_without_id_keeps_registered_extensions(self):
+        self.assertEqual(self.install(self.EXTENSION_ID).returncode, 0)
+        registered = self.origins()
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(self.origins(), registered)
+
+    def test_failed_download_keeps_existing_install(self):
+        self.assertEqual(self.install(self.EXTENSION_ID).returncode, 0)
+        result = self.install(self.EXTENSION_ID, AIQ_ARCHIVE_URL='file:///missing.tar.gz')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Download failed', result.stderr)
+        self.assertTrue((self.state / 'app/aiq').exists())
+        self.assertEqual(list(self.state.glob('download.*')), [])
+
+    def test_invalid_id_changes_nothing_and_local_checkout_is_used_directly(self):
+        result = self.install('not-an-id', LANG='ko_KR.UTF-8')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('확장 ID 형식이 아닙니다', result.stderr)
+        self.assertEqual(list(self.home.iterdir()), [])
+        local = subprocess.run(['/bin/sh', str(ROOT / 'scripts/install-native-host.sh')],
+                               capture_output=True, text=True, env=self.env, timeout=30)
+        self.assertEqual(local.returncode, 0, local.stderr)
+        self.assertEqual(self.cli.resolve(), ROOT / 'native-host/aiq')
+        self.assertFalse((self.state / 'app').exists())
+        digest = hashlib.sha256(str(ROOT).encode()).hexdigest()[:32]
+        unpacked_id = digest.translate(str.maketrans('0123456789abcdef', 'abcdefghijklmnop'))
+        self.assertEqual(self.origins(), {self.STORE_ORIGIN, f'chrome-extension://{unpacked_id}/'})
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
-        self.cli = runpy.run_path(str(ROOT / 'native-host/aiq'))
-        self.globals = self.cli['load'].__globals__
-        env = mock.patch.dict(os.environ, AIQ_CLAUDE_BIN='', AIQ_CODEX_BIN='')
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        env = mock.patch.dict(os.environ, AIQ_STATE_DIR=state.name, AIQ_CLAUDE_BIN='', AIQ_CODEX_BIN='',
+                              LC_ALL='', LC_MESSAGES='', LANG='ko_KR.UTF-8')
         env.start()
         self.addCleanup(env.stop)
+        self.cli = runpy.run_path(str(ROOT / 'native-host/aiq'))
+        self.globals = self.cli['load'].__globals__
+        self.marker = self.globals['EXTENSION_MARKER_PATH']
+        self.marker.touch()
 
     def test_cli_matches_dashboard_display_mode(self):
         window = {'remainingPct': 75}
-        for mode, expected, heading in [('used', '25%', '사용량'), ('remaining', '75%', '남은 양')]:
+        for mode, expected, heading in [('used', '25%', '5시간 사용'), ('remaining', '75%', '5시간 잔여')]:
             with self.subTest(mode=mode):
                 output = io.StringIO()
                 response = {'snapshot': {'displayMode': mode, 'providers': {'gemini': {'fiveHour': window}}}}
@@ -145,9 +262,9 @@ class CliTests(unittest.TestCase):
                     self.cli['print_table'](response, None)
                 self.assertIn(expected, output.getvalue())
                 self.assertIn('Gemini (web)', output.getvalue())
-                self.assertTrue(output.getvalue().startswith(heading))
-        self.assertIn('75%', self.cli['format_window']('5h', window))
-        self.assertIn('--%', self.cli['format_window']('1w', None, 'used'))
+                self.assertIn(heading, output.getvalue().splitlines()[0])
+        self.assertIn('75%', self.cli['format_window']('5h', window)[0])
+        self.assertIn('--%', self.cli['format_window']('1w', None, 'used')[0])
 
     def test_agy_usage_parsed_and_rendered_below_web_providers(self):
         sample_payload = {
@@ -222,14 +339,14 @@ class CliTests(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output):
             self.cli['print_table'](response, None)
-        lines = output.getvalue().strip().splitlines()
+        lines = [line.strip() for line in output.getvalue().splitlines()]
         self.assertTrue(lines[1].startswith('Gemini (web) '))
-        self.assertTrue(lines[2].startswith('Claude       '))
+        self.assertTrue(lines[2].startswith('Claude        5h'))
         self.assertTrue(lines[3].startswith('Gemini (agy) '))
         self.assertIn(' 48%', lines[3])
         self.assertIn(' 86%', lines[3])
         self.assertTrue(lines[4].startswith('Claude (agy) '))
-        self.assertIn('100% 초기화 미정', lines[4])
+        self.assertIn('100%  초기화 미정', lines[4])
 
     def test_load_agy_saves_cache_and_falls_back_on_failure(self):
         payload = {
@@ -306,9 +423,9 @@ class CliTests(unittest.TestCase):
                 output = io.StringIO()
                 with redirect_stdout(output):
                     self.cli['print_table']({'snapshot': snapshot, 'results': {}}, None)
-                lines = output.getvalue().strip().splitlines()
-                self.assertTrue(lines[3].startswith('Gemini (agy) ' + text))
-                self.assertTrue(lines[4].startswith('Claude (agy) ' + text))
+                lines = [line.strip() for line in output.getvalue().splitlines()]
+                self.assertTrue(lines[3].startswith('Gemini (agy)  ' + text))
+                self.assertTrue(lines[4].startswith('Claude (agy)  ' + text))
                 self.assertNotIn('━', lines[3])
 
     def test_chrome_disconnected_still_renders_agy_when_available(self):
@@ -373,6 +490,155 @@ class CliTests(unittest.TestCase):
                 redirect_stdout(out), redirect_stderr(err):
             code = self.cli['main']()
         return code, out.getvalue(), err.getvalue()
+
+    def test_cli_messages_match_across_languages(self):
+        fields = lambda text: sorted(name for _, name, _, _ in Formatter().parse(text) if name)
+        korean = aiq_messages.MESSAGES['ko']
+        for language, messages in aiq_messages.MESSAGES.items():
+            with self.subTest(language=language):
+                self.assertEqual(set(messages), set(korean))
+                for key in korean:
+                    self.assertEqual(fields(messages[key]), fields(korean[key]), key)
+
+    def test_cli_follows_dashboard_language(self):
+        window = {'remainingPct': 60, 'resetAt': None}
+        for language, heading, age in [('en', 'Model', '(not synced)'), ('ja', 'モデル', '(未同期)'),
+                                       (None, '모델', '(미동기화)'), ('xx', '모델', '(미동기화)')]:
+            with self.subTest(language=language):
+                web = {'ok': True, 'live': True, 'results': {}, 'snapshot': {
+                    'language': language,
+                    'providers': {'claude': {'fiveHour': window, 'updatedAt': None}}}}
+                code, out, _ = self.run_main([], load=lambda cmd: (web, None), load_agy=lambda cmd: ({}, {}))
+                self.assertEqual(code, 0)
+                self.assertTrue(out.startswith(heading))
+                self.assertIn(age, out)
+
+    def test_model_is_left_aligned_and_other_columns_right_aligned(self):
+        width = self.cli['display_width']
+        now = self.cli['now_ms']()
+        providers = {
+            'claude': {'fiveHour': {'remainingPct': 5, 'resetAt': now + 60000},
+                       'weekly': {'remainingPct': 100, 'resetAt': now + 167 * 3600000},
+                       'updatedAt': 1700000000000, 'source': 'claude_code'},
+            'gemini': {'fiveHour': {'remainingPct': 100, 'resetAt': None}, 'weekly': None, 'updatedAt': None},
+        }
+        for language in aiq_messages.MESSAGES:
+            for mode in ('remaining', 'used'):
+                with self.subTest(language=language, mode=mode):
+                    self.cli['set_language'](language)
+                    out = io.StringIO()
+                    with redirect_stdout(out):
+                        self.cli['print_table']({'snapshot': {'providers': providers, 'displayMode': mode}}, None)
+                    header, *rows = out.getvalue().splitlines()
+                    self.assertTrue(header.startswith(self.cli['tr']('col_model')))
+                    edges = [width(header[:header.index(cell) + len(cell)])
+                             for cell in self.cli['header_cells'](mode)]
+                    for row, entry, label in zip(rows, providers.values(), ('Claude', 'Gemini (web)')):
+                        self.assertTrue(row.startswith(label))
+                        cells = [*self.cli['format_window']('5h', entry['fiveHour'], mode),
+                                 *self.cli['format_window']('1w', entry['weekly'], mode),
+                                 f"({self.cli['format_updated_at'](entry['updatedAt'])})"]
+                        start = 0
+                        for cell, edge in zip(cells, edges[1:]):
+                            start = row.index(cell, start) + len(cell)
+                            self.assertEqual(width(row[:start]), edge, cell)
+
+    def test_bar_colors_follow_meaning_in_both_modes(self):
+        green, red, reset = '\033[32m', '\033[31m', '\033[0m'
+        bar = self.cli['format_bar']
+        remaining = self.cli['format_window']('5h', {'remainingPct': 71}, 'remaining', True)[0]
+        used = self.cli['format_window']('5h', {'remainingPct': 71}, 'used', True)[0]
+        self.assertIn(f"{green}{'━' * 5}{reset}{red}{'━' * 2}{reset}  71%", remaining)
+        self.assertIn(f"{red}{'━' * 2}{reset}{green}{'━' * 5}{reset}  29%", used)
+        self.assertEqual(bar(100, 'remaining', True), f"{green}{'━' * 7}{reset}")
+        self.assertEqual(bar(100, 'used', True), f"{red}{'━' * 7}{reset}")
+        green_cells = lambda text: sum(part.split(reset)[0].count('━') for part in text.split(green)[1:])
+        for pct in range(101):
+            self.assertEqual(green_cells(bar(pct, 'remaining', True)), green_cells(bar(100 - pct, 'used', True)), pct)
+        self.assertEqual(bar(None, 'used', True), '·' * 7)
+        self.assertEqual(bar(71), '━━━━━──')
+        self.assertEqual(self.cli['display_width'](remaining), 15)
+
+    def test_colors_are_only_used_in_a_terminal(self):
+        terminal = mock.Mock(isatty=lambda: True)
+        with mock.patch.object(self.globals['sys'], 'stdout', terminal), \
+                mock.patch.dict(self.globals, enable_windows_colors=lambda: True):
+            for env, expected in [({'NO_COLOR': '', 'TERM': 'xterm'}, True), ({'NO_COLOR': '1', 'TERM': 'xterm'}, False),
+                                  ({'NO_COLOR': '', 'TERM': 'dumb'}, False)]:
+                with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                    self.assertIs(self.cli['supports_color'](), expected)
+        with redirect_stdout(io.StringIO()):
+            self.assertFalse(self.cli['supports_color']())
+
+    def test_mode_and_language_options_persist_until_auto(self):
+        web = lambda cmd: ({'ok': True, 'live': True, 'results': {}, 'snapshot': {
+            'language': 'ko', 'displayMode': 'remaining',
+            'providers': {'claude': {'fiveHour': {'remainingPct': 75}, 'updatedAt': None}}}}, None)
+        run = lambda *argv: self.run_main(list(argv), load=web, load_agy=lambda cmd: ({}, {}))[1]
+        for argv, heading, pct in [
+            (['--mode', 'used'], '5시간 사용', '25%'),
+            ([], '5시간 사용', '25%'),
+            (['--lang', 'jp'], '5時間 使用量', '25%'),
+            (['--lang', 'EN', '--mode', 'remaining'], '5h left', '75%'),
+            ([], '5h left', '75%'),
+            (['--lang', 'auto', '--mode', 'auto'], '5시간 잔여', '75%'),
+        ]:
+            with self.subTest(argv=argv):
+                out = run(*argv)
+                self.assertIn(heading, out.splitlines()[0])
+                self.assertIn(pct, out)
+        self.assertEqual(self.cli['read_config'](), {})
+        parsed = json.loads(run('--json', '--mode', 'used'))
+        self.assertEqual(parsed['displayMode'], 'used')
+        self.assertEqual(parsed['providers']['claude']['fiveHour']['remainingPct'], 75)
+
+    def test_invalid_options_and_broken_config_are_ignored(self):
+        config = self.globals['CONFIG_PATH']
+        for argv in (['--lang', 'fr'], ['--mode', 'all']):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as raised:
+                self.run_main(argv)
+            self.assertEqual(raised.exception.code, 2)
+        self.assertFalse(config.exists())
+        for text in ('{', '[]', '{"language": ["ko"], "displayMode": "all"}'):
+            config.write_text(text)
+            self.assertEqual(self.cli['read_config'](), {})
+
+    @unittest.skipIf(os.name == 'nt', 'Requires time.tzset')
+    def test_updated_time_is_local_and_24_hour(self):
+        updated_at = int(datetime(2026, 12, 8, 14, 5, tzinfo=timezone.utc).timestamp() * 1000)
+        self.addCleanup(time.tzset)
+        for zone, expected in [('Asia/Seoul', '12-08 23:05'), ('America/New_York', '12-08 09:05'),
+                               ('Pacific/Auckland', '12-09 03:05')]:
+            with self.subTest(zone=zone), mock.patch.dict(os.environ, TZ=zone):
+                time.tzset()
+                self.assertEqual(self.cli['format_updated_at'](updated_at), expected)
+
+    def test_standalone_mode_never_asks_for_chrome(self):
+        self.marker.unlink()
+        window = {'remainingPct': 60, 'resetAt': None}
+        claude = {'claude': {'fiveHour': window, 'updatedAt': self.cli['now_ms'](), 'source': 'claude_code'}}
+        offline = {'ask_host': mock.Mock(side_effect=FileNotFoundError), 'load_agy': lambda cmd: ({}, {}),
+                   'chrome_is_running': mock.Mock()}
+        code, out, err = self.run_main([], load_local_clis=lambda: (claude, {}), **offline)
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('Claude Code', out)
+        code, out, err = self.run_main([], **offline)
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('Claude Code, Codex, agy', err)
+        self.assertNotIn('크롬', err)
+        offline['chrome_is_running'].assert_not_called()
+
+    def test_system_language_is_used_before_extension_settings_exist(self):
+        for lang, expected in [('ko_KR.UTF-8', 'ko'), ('ja_JP.UTF-8', 'ja'), ('en_US.UTF-8', 'en'),
+                               ('fr_FR.UTF-8', 'en'), ('C.UTF-8', 'ko'), ('', 'ko')]:
+            with self.subTest(lang=lang):
+                self.assertEqual(aiq_messages.detect_language(lang), expected)
+
+    def test_offline_message_uses_last_saved_language(self):
+        self.globals['SNAPSHOT_PATH'].write_text(json.dumps({'snapshot': {'language': 'en', 'providers': {}}}))
+        code, out, err = self.run_main([], ask_host=mock.Mock(side_effect=FileNotFoundError),
+                                       chrome_is_running=lambda: False, load_agy=lambda cmd: ({}, {}))
+        self.assertEqual((code, out, err.strip()), (1, '', '⚠ Cannot fetch usage because Chrome is not open'))
 
     def test_claude_code_usage_text_is_parsed(self):
         text = ('You are currently using your subscription to power your Claude Code usage\n\n'
@@ -454,8 +720,8 @@ for line in sys.stdin:
 
         code, out, err = self.run_main([], load_local_clis=lambda: (dict(entries), {}), **offline)
         self.assertEqual((code, err), (0, ''))
-        self.assertIn('(방금, Claude Code)', out)
-        self.assertIn('(방금, Codex)', out)
+        self.assertRegex(out, r'\(\d\d-\d\d \d\d:\d\d\)  Claude Code')
+        self.assertRegex(out, r'\(\d\d-\d\d \d\d:\d\d\)  Codex')
 
         only_claude = {'claude': entries['claude']}
         code, out, err = self.run_main([], load_local_clis=lambda: (only_claude, {}), **offline)

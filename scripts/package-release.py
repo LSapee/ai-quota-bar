@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     'manifest.json', 'background.js',
     'popup.html', 'popup.css', 'popup.js', 'content.css',
-    'shared/format.js', 'shared/ui.js', 'shared/gemini-api.js',
+    'shared/i18n.js', 'shared/format.js', 'shared/ui.js', 'shared/gemini-api.js',
     'providers/gemini.js', 'providers/claude.js', 'providers/chatgpt.js',
     'icons/icon16.png', 'icons/icon48.png', 'icons/icon128.png',
 )
@@ -26,7 +26,7 @@ def validate_release():
     references.extend(manifest['action']['default_icon'].values())
     for entry in manifest['content_scripts']:
         references.extend(entry.get('js', []) + entry.get('css', []))
-    references.append('shared/gemini-api.js')
+    references.extend(('shared/i18n.js', 'shared/gemini-api.js'))
     for name in FILES:
         path = ROOT / name
         if not path.is_file() or path.is_symlink():

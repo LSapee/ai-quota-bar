@@ -14,6 +14,7 @@ from pathlib import Path
 STATE_DIR = Path(os.environ.get('AIQ_STATE_DIR', '~/.ai-quota')).expanduser()
 SOCKET_PATH = STATE_DIR / 'aiq.sock'
 SNAPSHOT_PATH = STATE_DIR / 'quota.json'
+EXTENSION_MARKER_PATH = STATE_DIR / 'extension-connected'
 REQUEST_TIMEOUT_S = 45
 CLIENT_READ_TIMEOUT_S = 5
 MAX_MESSAGE_BYTES = 1024 * 1024
@@ -138,6 +139,7 @@ def handle_client(conn):
 def prepare_state_dir():
     STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(str(STATE_DIR), 0o700)
+    EXTENSION_MARKER_PATH.touch()
 
 
 def open_server_socket():

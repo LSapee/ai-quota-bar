@@ -20,6 +20,7 @@ function setup(provider, name) {
       : provider === 'claude' ? { five_hour: { utilization: 25 } }
       : { rate_limit: { primary_window: { used_percent: 25 } } } })
   });
+  vm.runInContext(fs.readFileSync(require.resolve('../shared/i18n.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(require.resolve('../shared/format.js'), 'utf8'), context);
   const source = fs.readFileSync(require.resolve(`../providers/${provider}.js`), 'utf8');
   vm.runInContext(source.replace('  init();', `  window.testAPI = {

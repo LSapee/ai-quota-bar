@@ -2,41 +2,43 @@
 window.AIQuotaFormat = (() => {
   'use strict';
 
+  const I18N = globalThis.AIQuotaI18n;
+
   function clampPct(value) {
     if (value == null || Number.isNaN(Number(value))) return null;
     return Math.max(0, Math.min(100, Math.round(Number(value))));
   }
 
   /**
-   * Formats milliseconds until reset into compact "H:MM 후" format.
+   * Formats milliseconds until reset into the compact "H:MM 후" format of the selected language.
    * Examples:
    *   1h 20m -> "1:20 후"
    *   72h 30m -> "72:30 후"
    *   0h 5m -> "0:05 후"
    */
-  function formatResetCountdown(resetAtMs) {
+  function formatResetCountdown(resetAtMs, language) {
     if (!resetAtMs || Number.isNaN(Number(resetAtMs))) return '--:--';
     const diffMs = Number(resetAtMs) - Date.now();
-    if (diffMs <= 0) return '0:00 후';
+    if (diffMs <= 0) return I18N.t(language, 'countdown', { time: '0:00' });
     const totalMinutes = Math.ceil(diffMs / 60000);
     const hours = Math.floor(totalMinutes / 60);
     const mins = totalMinutes % 60;
-    return `${hours}:${String(mins).padStart(2, '0')} 후`;
+    return I18N.t(language, 'countdown', { time: `${hours}:${String(mins).padStart(2, '0')}` });
   }
 
-  function formatResetLong(resetAtMs) {
-    if (!resetAtMs || Number.isNaN(Number(resetAtMs))) return '초기화 시간 정보 없음';
+  function formatResetLong(resetAtMs, language) {
+    if (!resetAtMs || Number.isNaN(Number(resetAtMs))) return I18N.t(language, 'resetUnknown');
     const diffMs = Number(resetAtMs) - Date.now();
-    if (diffMs <= 0) return '곧 초기화됨';
+    if (diffMs <= 0) return I18N.t(language, 'resetSoon');
     const totalMinutes = Math.ceil(diffMs / 60000);
     const days = Math.floor(totalMinutes / (60 * 24));
     const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
     const mins = totalMinutes % 60;
     const parts = [];
-    if (days > 0) parts.push(`${days}일`);
-    if (hours > 0) parts.push(`${hours}시간`);
-    if (mins > 0 || parts.length === 0) parts.push(`${mins}분`);
-    return `${parts.join(' ')} 후 초기화`;
+    if (days > 0) parts.push(I18N.t(language, 'days', { n: days }));
+    if (hours > 0) parts.push(I18N.t(language, 'hours', { n: hours }));
+    if (mins > 0 || parts.length === 0) parts.push(I18N.t(language, 'minutes', { n: mins }));
+    return I18N.t(language, 'resetIn', { time: parts.join(' ') });
   }
 
   /**

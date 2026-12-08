@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="805" height="226" viewBox="0 0 805 226" role="img" lang="ja" aria-label="aiq --mode usedの実行画面。モデルごとの5時間・週間の使用量を、使用した部分は赤、残りは緑のバーで表示">
+<title>aiq --mode usedの実行画面。モデルごとの5時間・週間の使用量を、使用した部分は赤、残りは緑のバーで表示</title>
+<rect width="805" height="226" rx="10" fill="#0d1117"/>
+<circle cx="22" cy="20" r="6" fill="#ff5f57"/><circle cx="42" cy="20" r="6" fill="#febc2e"/><circle cx="62" cy="20" r="6" fill="#28c840"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Hiragino Sans', 'Yu Gothic', monospace" font-size="14">
+<text x="20.0" y="58" fill="#9198a1">$ aiq --mode used</text>
+<text x="20.0" y="82" fill="#9198a1" font-weight="600">モデル</text>
+<text x="275.0" y="82" fill="#9198a1" text-anchor="end" font-weight="600">5時間 使用量</text>
+<text x="368.5" y="82" fill="#9198a1" text-anchor="end" font-weight="600">リセット</text>
+<text x="521.5" y="82" fill="#9198a1" text-anchor="end" font-weight="600">週間 使用量</text>
+<text x="649.0" y="82" fill="#9198a1" text-anchor="end" font-weight="600">週間リセット</text>
+<text x="785.0" y="82" fill="#9198a1" text-anchor="end" font-weight="600">最終取得時刻</text>
+<text x="20.0" y="106" fill="#e6edf3">ChatGPT</text>
+<text x="147.5" y="106" fill="#9198a1">5h</text>
+<text x="275.0" y="106" fill="#e6edf3" text-anchor="end">100%</text>
+<rect x="173.0" y="99" width="59.5" height="4" fill="#f85149"/>
+<text x="368.5" y="106" fill="#e6edf3" text-anchor="end">1:40 後</text>
+<text x="394.0" y="106" fill="#9198a1">1w</text>
+<text x="521.5" y="106" fill="#e6edf3" text-anchor="end">47%</text>
+<rect x="419.5" y="99" width="25.5" height="4" fill="#f85149"/>
+<rect x="445.0" y="99" width="34.0" height="4" fill="#3fb950"/>
+<text x="649.0" y="106" fill="#e6edf3" text-anchor="end">86:00 後</text>
+<text x="785.0" y="106" fill="#e6edf3" text-anchor="end">(12-08 19:31)</text>
+<text x="20.0" y="130" fill="#e6edf3">Claude</text>
+<text x="147.5" y="130" fill="#9198a1">5h</text>
+<text x="275.0" y="130" fill="#e6edf3" text-anchor="end">24%</text>
+<rect x="173.0" y="123" width="17.0" height="4" fill="#f85149"/>
+<rect x="190.0" y="123" width="42.5" height="4" fill="#3fb950"/>
+<text x="368.5" y="130" fill="#e6edf3" text-anchor="end">1:59 後</text>
+<text x="394.0" y="130" fill="#9198a1">1w</text>
+<text x="521.5" y="130" fill="#e6edf3" text-anchor="end">20%</text>
+<rect x="419.5" y="123" width="8.5" height="4" fill="#f85149"/>
+<rect x="428.0" y="123" width="51.0" height="4" fill="#3fb950"/>
+<text x="649.0" y="130" fill="#e6edf3" text-anchor="end">66:29 後</text>
+<text x="785.0" y="130" fill="#e6edf3" text-anchor="end">(12-08 19:31)</text>
+<text x="20.0" y="154" fill="#e6edf3">Gemini (web)</text>
+<text x="147.5" y="154" fill="#9198a1">5h</text>
+<text x="275.0" y="154" fill="#e6edf3" text-anchor="end">0%</text>
+<rect x="173.0" y="147" width="59.5" height="4" fill="#3fb950"/>
+<text x="368.5" y="154" fill="#e6edf3" text-anchor="end">0:42 後</text>
+<text x="394.0" y="154" fill="#9198a1">1w</text>
+<text x="521.5" y="154" fill="#e6edf3" text-anchor="end">--%</text>
+<circle cx="423.8" cy="149" r="1.3" fill="#9198a1"/>
+<circle cx="432.2" cy="149" r="1.3" fill="#9198a1"/>
+<circle cx="440.8" cy="149" r="1.3" fill="#9198a1"/>
+<circle cx="449.2" cy="149" r="1.3" fill="#9198a1"/>
+<circle cx="457.8" cy="149" r="1.3" fill="#9198a1"/>
+<circle cx="466.2" cy="149" r="1.3" fill="#9198a1"/>
+<circle cx="474.8" cy="149" r="1.3" fill="#9198a1"/>
+<text x="649.0" y="154" fill="#e6edf3" text-anchor="end">--:--</text>
+<text x="785.0" y="154" fill="#e6edf3" text-anchor="end">(12-08 19:31)</text>
+<text x="20.0" y="178" fill="#e6edf3">Gemini (agy)</text>
+<text x="147.5" y="178" fill="#9198a1">5h</text>
+<text x="275.0" y="178" fill="#e6edf3" text-anchor="end">100%</text>
+<rect x="173.0" y="171" width="59.5" height="4" fill="#f85149"/>
+<text x="368.5" y="178" fill="#e6edf3" text-anchor="end">0:26 後</text>
+<text x="394.0" y="178" fill="#9198a1">1w</text>
+<text x="521.5" y="178" fill="#e6edf3" text-anchor="end">25%</text>
+<rect x="419.5" y="171" width="17.0" height="4" fill="#f85149"/>
+<rect x="436.5" y="171" width="42.5" height="4" fill="#3fb950"/>
+<text x="649.0" y="178" fill="#e6edf3" text-anchor="end">163:26 後</text>
+<text x="785.0" y="178" fill="#e6edf3" text-anchor="end">(12-08 19:31)</text>
+<text x="20.0" y="202" fill="#e6edf3">Claude (agy)</text>
+<text x="147.5" y="202" fill="#9198a1">5h</text>
+<text x="275.0" y="202" fill="#e6edf3" text-anchor="end">100%</text>
+<rect x="173.0" y="195" width="59.5" height="4" fill="#f85149"/>
+<text x="368.5" y="202" fill="#e6edf3" text-anchor="end">3:53 後</text>
+<text x="394.0" y="202" fill="#9198a1">1w</text>
+<text x="521.5" y="202" fill="#e6edf3" text-anchor="end">50%</text>
+<rect x="419.5" y="195" width="25.5" height="4" fill="#f85149"/>
+<rect x="445.0" y="195" width="34.0" height="4" fill="#3fb950"/>
+<text x="649.0" y="202" fill="#e6edf3" text-anchor="end">166:53 後</text>
+<text x="785.0" y="202" fill="#e6edf3" text-anchor="end">(12-08 19:31)</text>
+</g>
+</svg>

@@ -12,4 +12,5 @@ providers/claude.js
 providers/gemini.js
 shared/format.js
 shared/gemini-api.js
+shared/i18n.js
 shared/ui.js

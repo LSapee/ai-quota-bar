@@ -3,7 +3,9 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
 import json
+import locale
 import os
 from pathlib import Path
 import re
@@ -17,15 +19,26 @@ import time
 import unicodedata
 from zoneinfo import ZoneInfo
 
+from aiq_messages import DEFAULT_LANGUAGE, LANGUAGE_ALIASES, MESSAGES, detect_language, normalize_language
+
 STATE_DIR = Path(os.environ.get('AIQ_STATE_DIR', '~/.ai-quota')).expanduser()
 SOCKET_PATH = STATE_DIR / 'aiq.sock'
 SNAPSHOT_PATH = STATE_DIR / 'quota.json'
+EXTENSION_MARKER_PATH = STATE_DIR / 'extension-connected'
 AGY_SNAPSHOT_PATH = STATE_DIR / 'agy.json'
+CONFIG_PATH = STATE_DIR / 'config.json'
+DISPLAY_MODES = ('remaining', 'used')
+AUTO = 'auto'
 SOCKET_TIMEOUT_S = 60
 AGY_TIMEOUT_S = 15
 LOCAL_CLI_TIMEOUT_S = 15
 STALE_AFTER_MS = 30 * 60 * 1000
 BAR_WIDTH = 7
+COLUMN_GAP = '  '
+GREEN = '\033[32m'
+RED = '\033[31m'
+RESET = '\033[0m'
+ANSI_RE = re.compile(r'\033\[\d+m')
 AGY_PROVIDERS = ('agy_gemini', 'agy_claude')
 PROVIDER_LABELS = {
     'gemini': 'Gemini (web)',
@@ -34,12 +47,8 @@ PROVIDER_LABELS = {
     'agy_gemini': 'Gemini (agy)',
     'agy_claude': 'Claude (agy)',
 }
-LABEL_WIDTH = max(len(label) for label in PROVIDER_LABELS.values())
 AGY_LOGIN_HINTS = ('sign in', 'signin', 'log in', 'login', 'unauthenticated', 'not authenticated')
-UNAVAILABLE_STATUS_TEXT = {
-    'not_installed': '미설치 (agy CLI를 설치해주세요)',
-    'not_logged_in': '미로그인 (agy를 실행해 로그인해주세요)',
-}
+UNAVAILABLE_STATUSES = ('not_installed', 'not_logged_in')
 LOCAL_SOURCE_LABELS = {'claude_code': 'Claude Code', 'codex_cli': 'Codex'}
 CLAUDE_USAGE_ARGS = ('-p', '/usage', '--output-format', 'json', '--no-session-persistence', '--safe-mode')
 CLAUDE_WINDOW_RE = re.compile(
@@ -54,6 +63,17 @@ WEEKLY_MAX_MINS = 8 * 24 * 60
 EXIT_LIVE = 0
 EXIT_ERROR = 1
 EXIT_CACHED = 2
+
+current_language = DEFAULT_LANGUAGE
+
+
+def set_language(language):
+    global current_language
+    current_language = normalize_language(language)
+
+
+def tr(key, **params):
+    return MESSAGES[current_language][key].format(**params)
 
 
 def now_ms():
@@ -90,6 +110,52 @@ def read_saved_display_mode():
     saved = read_saved_snapshot()
     mode = ((saved or {}).get('snapshot') or {}).get('displayMode')
     return 'used' if mode == 'used' else 'remaining'
+
+
+def read_saved_language():
+    saved = read_saved_snapshot()
+    return ((saved or {}).get('snapshot') or {}).get('language')
+
+
+def read_config():
+    try:
+        with open(str(CONFIG_PATH), encoding='utf-8') as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    config = {}
+    if saved.get('language') in tuple(MESSAGES):
+        config['language'] = saved['language']
+    if saved.get('displayMode') in DISPLAY_MODES:
+        config['displayMode'] = saved['displayMode']
+    return config
+
+
+def update_config(config, language=None, display_mode=None):
+    updated = dict(config)
+    for key, value in (('language', language), ('displayMode', display_mode)):
+        if value == AUTO:
+            updated.pop(key, None)
+        elif value:
+            updated[key] = value
+    return updated
+
+
+def parse_language(value):
+    return LANGUAGE_ALIASES.get(value.lower(), value.lower())
+
+
+def system_language():
+    if os.name == 'nt':
+        import ctypes
+        return detect_language(locale.windows_locale.get(ctypes.windll.kernel32.GetUserDefaultUILanguage()))
+    return detect_language(next(filter(None, map(os.environ.get, ('LC_ALL', 'LC_MESSAGES', 'LANG'))), ''))
+
+
+def uses_extension():
+    return EXTENSION_MARKER_PATH.is_file()
 
 
 def find_cli_bin(cli_name):
@@ -214,17 +280,21 @@ def read_saved_agy():
     return providers if isinstance(providers, dict) else {}
 
 
+def write_json(path, payload):
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(STATE_DIR), suffix='.json.tmp')
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        os.replace(str(tmp_path), str(path))
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def write_saved_agy(providers):
     try:
-        STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=str(STATE_DIR), suffix='.json.tmp')
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-                json.dump({'savedAt': now_ms(), 'providers': providers}, fh, ensure_ascii=False, indent=2)
-            os.replace(str(tmp_path), str(AGY_SNAPSHOT_PATH))
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        write_json(AGY_SNAPSHOT_PATH, {'savedAt': now_ms(), 'providers': providers})
     except OSError:
         pass
 
@@ -492,7 +562,7 @@ def load_local_clis():
 
 def unavailable_status(entry):
     status = entry.get('status') if isinstance(entry, dict) else None
-    return status if status in UNAVAILABLE_STATUS_TEXT else None
+    return status if status in UNAVAILABLE_STATUSES else None
 
 
 def order_providers(snapshot):
@@ -524,15 +594,17 @@ def load(cmd):
         response = ask_host(cmd)
         if response.get('ok'):
             return response, None
-        warning = f"확장 응답 오류: {response.get('error', 'unknown')}"
+        warning = tr('extension_error', error=response.get('error', 'unknown'))
     except FileNotFoundError:
-        warning = '크롬 확장에 연결되지 않았습니다 (확장 및 호스트 설치 상태를 확인해주세요)'
+        warning = tr('not_connected')
     except ConnectionRefusedError:
-        warning = '크롬 확장 연결이 끊겼습니다 (확장을 새로고침해주세요)'
+        warning = tr('disconnected')
     except (OSError, ValueError) as err:
-        warning = f'호스트 통신 실패: {err}'
-    if chrome_is_running() is False:
-        warning = '크롬 브라우저가 열려있지 않아서 받아오지 못합니다'
+        warning = tr('host_failed', error=err)
+    if not uses_extension():
+        warning = tr('no_sources' if cmd == 'refresh' else 'no_data')
+    elif chrome_is_running() is False:
+        warning = tr('chrome_closed')
     if cmd == 'get':
         return read_saved_snapshot(), warning
     return None, warning
@@ -547,44 +619,89 @@ def mark_staleness(snapshot):
 
 def format_countdown(reset_at):
     if not reset_at:
-        return '초기화 미정'
+        return tr('reset_pending')
     try:
         diff = int(reset_at) - now_ms()
     except (TypeError, ValueError):
-        return '초기화 미정'
+        return tr('reset_pending')
     if diff <= 0:
-        return '0:00 후'
+        return tr('countdown', time='0:00')
     total_minutes = int(-(-diff // 60000))
-    return f'{total_minutes // 60}:{total_minutes % 60:02d} 후'
+    return tr('countdown', time=f'{total_minutes // 60}:{total_minutes % 60:02d}')
 
 
-def format_bar(pct):
+def enable_windows_colors():
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL('kernel32')
+    kernel32.GetStdHandle.restype = wintypes.HANDLE
+    kernel32.GetConsoleMode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.SetConsoleMode.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    handle = kernel32.GetStdHandle(wintypes.DWORD(-11))
+    mode = wintypes.DWORD()
+    return bool(kernel32.GetConsoleMode(handle, ctypes.byref(mode))
+                and kernel32.SetConsoleMode(handle, mode.value | 4))
+
+
+def supports_color():
+    if os.environ.get('NO_COLOR') or os.environ.get('TERM') == 'dumb' or not sys.stdout.isatty():
+        return False
+    return enable_windows_colors() if os.name == 'nt' else True
+
+
+def format_bar(pct, display_mode='remaining', color=False):
     if pct is None:
         return '·' * BAR_WIDTH
-    filled = max(0, min(BAR_WIDTH, round(pct / 100 * BAR_WIDTH)))
-    return '━' * filled + '─' * (BAR_WIDTH - filled)
+    remaining_pct = 100 - pct if display_mode == 'used' else pct
+    remaining = max(0, min(BAR_WIDTH, round(remaining_pct / 100 * BAR_WIDTH)))
+    filled = BAR_WIDTH - remaining if display_mode == 'used' else remaining
+    if not color:
+        return '━' * filled + '─' * (BAR_WIDTH - filled)
+    first, second = (RED, GREEN) if display_mode == 'used' else (GREEN, RED)
+    parts = ((first, filled), (second, BAR_WIDTH - filled))
+    return ''.join(f"{code}{'━' * count}{RESET}" for code, count in parts if count)
 
 
-def pad_display(text, width):
-    cols = sum(2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1 for ch in text)
-    return text + ' ' * max(0, width - cols)
+def display_width(text):
+    return sum(2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1 for ch in ANSI_RE.sub('', text))
 
 
-def format_window(label, window, display_mode='remaining'):
+def align(text, width, left=False):
+    padding = ' ' * max(0, width - display_width(text))
+    return text + padding if left else padding + text
+
+
+def format_window(label, window, display_mode='remaining', color=False):
     pct = window.get('remainingPct') if window else None
     pct = int(round(pct)) if isinstance(pct, (int, float)) else None
     if pct is not None and display_mode == 'used':
         pct = 100 - pct
     pct_text = f'{pct:>3}%' if pct is not None else ' --%'
     countdown = format_countdown(window.get('resetAt')) if window else '--:--'
-    return f'{label} {format_bar(pct)} {pct_text} {pad_display(countdown, 12)}'
+    return f'{label} {format_bar(pct, display_mode, color)} {pct_text}', countdown
 
 
-def format_age(updated_at):
+def format_updated_at(updated_at):
     if not updated_at:
-        return '미동기화'
-    minutes = int((now_ms() - updated_at) // 60000)
-    return '방금' if minutes < 1 else f'{minutes}분 전'
+        return tr('not_synced')
+    return datetime.fromtimestamp(updated_at / 1000).strftime('%m-%d %H:%M')
+
+
+def header_cells(display_mode):
+    mode = 'used' if display_mode == 'used' else 'remaining'
+    return [tr(key) for key in ('col_model', f'col_five_{mode}', 'col_five_reset',
+                                f'col_week_{mode}', 'col_week_reset', 'col_updated')]
+
+
+def row_note(entry, result):
+    notes = []
+    if entry.get('source') in LOCAL_SOURCE_LABELS:
+        notes.append(LOCAL_SOURCE_LABELS[entry['source']])
+    if result and not result.get('ok'):
+        notes.append(f"⚠ {tr('refresh_failed', error=result.get('error'))}")
+    elif entry.get('stale'):
+        notes.append(f"⚠ {tr('stale')}")
+    return COLUMN_GAP.join(notes)
 
 
 def print_table(response, warning, cached_fallback=True):
@@ -592,34 +709,49 @@ def print_table(response, warning, cached_fallback=True):
     results = response.get('results') or {}
     providers = snapshot.get('providers') or {}
     display_mode = snapshot.get('displayMode', 'remaining')
-    print('사용량' if display_mode == 'used' else '남은 양')
-    if not providers:
-        print('표시할 데이터가 없습니다.')
+    color = supports_color()
+    rows = [(header_cells(display_mode), '')] if providers else []
     for name, entry in providers.items():
         label = PROVIDER_LABELS.get(name, name)
         status = unavailable_status(entry)
         if status:
-            print(f"{label:<{LABEL_WIDTH}} {UNAVAILABLE_STATUS_TEXT[status]}")
+            rows.append(([label], tr(status)))
             continue
-        line = f"{label:<{LABEL_WIDTH}} {format_window('5h', entry.get('fiveHour'), display_mode)}  {format_window('1w', entry.get('weekly'), display_mode)}"
-        local_source = LOCAL_SOURCE_LABELS.get(entry.get('source'))
-        line += f"  ({format_age(entry.get('updatedAt'))}{f', {local_source}' if local_source else ''})"
-        result = results.get(name)
-        if result and not result.get('ok'):
-            line += f"  ⚠ 새로고침 실패: {result.get('error')}"
-        elif entry.get('stale'):
-            line += '  ⚠ 오래된 값'
-        print(line)
+        cells = [label, *format_window('5h', entry.get('fiveHour'), display_mode, color),
+                 *format_window('1w', entry.get('weekly'), display_mode, color),
+                 f"({format_updated_at(entry.get('updatedAt'))})"]
+        rows.append((cells, row_note(entry, results.get(name))))
+    widths = [max(map(display_width, column)) for column in zip_longest(*(cells for cells, _ in rows), fillvalue='')]
+    for cells, note in rows:
+        columns = [align(cell, width, left=index == 0) for index, (cell, width) in enumerate(zip(cells, widths))]
+        print(COLUMN_GAP.join(columns + ([note] if note else [])))
+    if not providers:
+        print(tr('no_rows'))
     if warning:
-        suffix = '. 마지막 저장값입니다.' if cached_fallback else ''
+        suffix = tr('cached_suffix') if cached_fallback else ''
         print(f'⚠ {warning}{suffix}', file=sys.stderr)
 
 
 def main():
-    parser = argparse.ArgumentParser(prog='aiq', description='AI Quota Bar 사용량 조회')
-    parser.add_argument('--json', action='store_true', help='JSON으로 출력')
-    parser.add_argument('--cached', action='store_true', help='새로고침 없이 확장에 저장된 값만 조회')
+    config = read_config()
+    default_language = read_saved_language() or system_language()
+    set_language(config.get('language') or default_language)
+    parser = argparse.ArgumentParser(prog='aiq', description=tr('help_description'))
+    parser.add_argument('--json', action='store_true', help=tr('help_json'))
+    parser.add_argument('--cached', action='store_true', help=tr('help_cached'))
+    parser.add_argument('--mode', type=str.lower, choices=(*DISPLAY_MODES, AUTO),
+                        metavar='{remaining,used,auto}', help=tr('help_mode'))
+    parser.add_argument('--lang', type=parse_language, choices=(*MESSAGES, AUTO),
+                        metavar='{ko,en,jp,auto}', help=tr('help_lang'))
     args = parser.parse_args()
+
+    if args.mode or args.lang:
+        config = update_config(config, args.lang, args.mode)
+        set_language(config.get('language') or default_language)
+        try:
+            write_json(CONFIG_PATH, config)
+        except OSError as err:
+            print(f"⚠ {tr('config_failed', error=err)}", file=sys.stderr)
 
     cmd = 'get' if args.cached else 'refresh'
     agy_box = {'providers': {}, 'results': {}}
@@ -646,7 +778,7 @@ def main():
 
     if response is None:
         if not agy_available and not local_providers:
-            message = warning or '데이터 없음'
+            message = warning or tr('no_data')
             if args.json:
                 print(json.dumps({'ok': False, 'error': message}, ensure_ascii=False))
             else:
@@ -663,11 +795,14 @@ def main():
         }
         if cmd == 'get':
             cached_fallback = True
-        elif len(local_providers) == len(LOCAL_CLIS):
+        if not uses_extension() or len(local_providers) == len(LOCAL_CLIS):
             warning = None
 
+    set_language(config.get('language') or (response.get('snapshot') or {}).get('language') or current_language)
     attach_agy(response, agy_providers, agy_results)
     response['snapshot'] = response.get('snapshot') or {}
+    if config.get('displayMode'):
+        response['snapshot']['displayMode'] = config['displayMode']
     order_providers(response['snapshot'])
 
     mark_staleness(response.get('snapshot') or {})

@@ -49,7 +49,7 @@ function setup() {
     for (const listener of [...listeners]) listener(msg, sender, (r) => responses.push(r));
     return responses;
   };
-  return { stored, listeners, timers, dispatch,
+  return { stored, listeners, timers, dispatch, connectNative(fn) { chrome.runtime.connectNative = fn; },
     run: (code) => vm.runInContext(code, context),
     get writes() { return writes; }, get url() { return requestedUrl; },
     setFetch(fn) { fetchImpl = fn; }, failNextWrite() { failWrite = true; }
@@ -164,11 +164,14 @@ test('live refresh waits for the five-second limit then fetches fresh data', asy
 test('CLI snapshot carries dashboard display mode without changing canonical percentages', () => {
   const h = setup();
   const snapshot = h.run(`buildQuotaSnapshot({gemini: {fiveHour: {remainingPct: 75}}}, {
-    enabled: {gemini: true}, providerOrder: ['gemini'], displayMode: 'used'
+    enabled: {gemini: true}, providerOrder: ['gemini'], displayMode: 'used', language: 'ja'
   })`);
   assert.equal(snapshot.displayMode, 'used');
+  assert.equal(snapshot.language, 'ja');
   assert.equal(snapshot.providers.gemini.fiveHour.remainingPct, 75);
-  assert.equal(h.run('buildQuotaSnapshot({}, DEFAULT_SETTINGS)').displayMode, 'remaining');
+  const defaults = h.run('buildQuotaSnapshot({}, DEFAULT_SETTINGS)');
+  assert.equal(defaults.displayMode, 'remaining');
+  assert.equal(defaults.language, 'ko');
 });
 
 test('hover, popup and CLI share one pending provider refresh using the active tab', async () => {
@@ -209,4 +212,24 @@ test('Gemini tab failure does not silently fetch a different default account', a
   const result = await h.run("syncProviderNow('gemini')");
   assert.equal(result.error, 'signed_out');
   assert.equal(requests, 0);
+});
+
+test('native status retries the host and reports a missing host as disconnected', async () => {
+  const h = setup();
+  const ports = [];
+  h.connectNative(() => {
+    const port = { onMessage: { addListener() {} }, onDisconnect: { addListener(fn) { port.disconnect = fn; } } };
+    ports.push(port);
+    return port;
+  });
+  const settle = () => { const [id, fn] = [...h.timers].pop(); h.timers.delete(id); fn(); };
+  const missing = h.run('getNativeStatus()');
+  const [[id, finishWait]] = [...h.timers];
+  h.timers.delete(id);
+  ports[0].disconnect();
+  finishWait();
+  assert.equal((await missing).connected, false);
+  const installed = h.run('getNativeStatus()');
+  settle();
+  assert.equal((await installed).connected, true);
 });

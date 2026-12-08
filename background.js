@@ -1,6 +1,6 @@
 // Background Service Worker (Manifest V3)
 // Handles periodic sync alarms, direct provider usage sync, and state storage.
-importScripts('shared/gemini-api.js');
+importScripts('shared/i18n.js', 'shared/gemini-api.js');
 
 const STORAGE_KEY_DATA = 'ai_quota_data_v1';
 const STORAGE_KEY_SETTINGS = 'ai_quota_settings_v1';
@@ -12,6 +12,7 @@ const DEFAULT_SETTINGS = {
     chatgpt: true
   },
   providerOrder: ['gemini', 'claude', 'chatgpt'],
+  language: globalThis.AIQuotaI18n.DEFAULT_LANGUAGE,
   displayMode: 'remaining', // 'remaining' (남은 양 %) | 'used' (사용량 %)
   syncIntervalMinutes: 10
 };
@@ -25,10 +26,12 @@ const TAB_PATTERNS = {
 };
 const NATIVE_HOST_NAME = 'com.aiquotabar.host';
 const NATIVE_RECONNECT_MS = 60000;
+const NATIVE_SETTLE_MS = 500;
 const LIVE_REFRESH_TTL_MS = 5000;
 const PROVIDER_SYNC_TIMEOUT_MS = 20000;
 const NATIVE_COMMANDS = ['get', 'refresh'];
 let nativePort = null;
+let nativePortOpenedAt = 0;
 let nativeReconnectTimer = null;
 let cachedClaudeOrgId = null;
 const providerSyncInFlight = {};
@@ -255,7 +258,12 @@ function buildQuotaSnapshot(data, settings) {
       error: entry.error || null
     };
   }
-  return { generatedAt: Date.now(), displayMode: settings.displayMode === 'used' ? 'used' : 'remaining', providers };
+  return {
+    generatedAt: Date.now(),
+    displayMode: settings.displayMode === 'used' ? 'used' : 'remaining',
+    language: globalThis.AIQuotaI18n.normalize(settings.language),
+    providers
+  };
 }
 
 async function refreshEnabledProviders() {
@@ -318,6 +326,7 @@ function connectNativeHost() {
     return;
   }
   nativePort = port;
+  nativePortOpenedAt = Date.now();
   port.onMessage.addListener((msg) => {
     handleNativeMessage(port, msg);
   });
@@ -326,6 +335,13 @@ function connectNativeHost() {
     if (nativePort === port) nativePort = null;
     scheduleNativeReconnect();
   });
+}
+
+async function getNativeStatus() {
+  connectNativeHost();
+  const waitMs = NATIVE_SETTLE_MS - (Date.now() - nativePortOpenedAt);
+  if (nativePort && waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  return { ok: true, connected: nativePort != null };
 }
 
 async function setupAlarms() {
@@ -338,7 +354,8 @@ async function setupAlarms() {
 chrome.runtime.onInstalled.addListener(async () => {
   const existing = await chrome.storage.local.get(STORAGE_KEY_SETTINGS);
   if (!existing[STORAGE_KEY_SETTINGS]) {
-    await chrome.storage.local.set({ [STORAGE_KEY_SETTINGS]: DEFAULT_SETTINGS });
+    const language = globalThis.AIQuotaI18n.detect(chrome.i18n.getUILanguage());
+    await chrome.storage.local.set({ [STORAGE_KEY_SETTINGS]: { ...DEFAULT_SETTINGS, language } });
   }
   await setupAlarms();
 });
@@ -422,6 +439,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
       sendResponse({ ok: true, data: saved });
     })().catch((err) => sendResponse({ ok: false, error: String(err.message || err) }));
+    return true;
+  }
+
+  if (msg.type === 'GET_NATIVE_STATUS') {
+    getNativeStatus().then(sendResponse);
     return true;
   }
 

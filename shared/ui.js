@@ -8,6 +8,7 @@ window.AIQuotaUI = (() => {
   const WIDGET_ID = 'ai-quota-bar-widget';
   const HOVER_REFRESH_COOLDOWN_MS = 5000;
   const F = window.AIQuotaFormat;
+  const I18N = globalThis.AIQuotaI18n;
 
   function detectLightTheme(el) {
     let node = el || document.body;
@@ -63,7 +64,6 @@ window.AIQuotaUI = (() => {
     root.className = `aqb-root aqb-provider-${provider}`;
     root.setAttribute('role', 'button');
     root.setAttribute('tabindex', '0');
-    root.setAttribute('aria-label', 'AI 할당량 새로고침');
 
     const row5h = createRowEl('aqb-row-5h');
     const row1w = createRowEl('aqb-row-1w');
@@ -112,7 +112,7 @@ window.AIQuotaUI = (() => {
       if (e.key === 'Enter' || e.key === ' ') handleTrigger(e);
     });
 
-    function updateRow(parts, windowData, displayMode) {
+    function updateRow(parts, windowData, displayMode, language) {
       const displayPct = F.getDisplayPct(windowData, displayMode);
       const remainingPct = F.getDisplayPct(windowData, 'remaining');
       const tier = F.getBarTier(remainingPct);
@@ -121,13 +121,17 @@ window.AIQuotaUI = (() => {
       parts.fill.style.width = displayPct != null ? `${displayPct}%` : '0%';
       parts.pct.textContent = displayPct != null ? `${displayPct}%` : '--%';
       parts.time.textContent = windowData && windowData.resetAt
-        ? F.formatResetCountdown(windowData.resetAt)
-        : (displayPct != null ? '초기화 미정' : '--:--');
+        ? F.formatResetCountdown(windowData.resetAt, language)
+        : (displayPct != null ? I18N.t(language, 'resetPending') : '--:--');
     }
 
     function render(quotaData, settings) {
       const displayMode = (settings && settings.displayMode) || 'remaining';
+      const language = I18N.normalize(settings && settings.language);
       const data = quotaData;
+
+      root.lang = language;
+      root.setAttribute('aria-label', I18N.t(language, 'widgetLabel'));
 
       const isLight = detectLightTheme(root.parentElement);
       root.classList.toggle('aqb-light', isLight);
@@ -135,23 +139,23 @@ window.AIQuotaUI = (() => {
       const fiveHour = data && data.fiveHour ? data.fiveHour : null;
       const weekly = data && data.weekly ? data.weekly : null;
 
-      updateRow(row5h, fiveHour, displayMode);
-      updateRow(row1w, weekly, displayMode);
+      updateRow(row5h, fiveHour, displayMode, language);
+      updateRow(row1w, weekly, displayMode, language);
 
-      const modeLabel = displayMode === 'used' ? '사용량' : '남은 양';
+      const modeLabel = I18N.t(language, displayMode === 'used' ? 'used' : 'remaining');
       const p5 = F.getDisplayPct(fiveHour, displayMode);
       const p7 = F.getDisplayPct(weekly, displayMode);
-      const t5 = fiveHour && fiveHour.resetAt ? F.formatResetLong(fiveHour.resetAt) : '정보 없음';
-      const t7 = weekly && weekly.resetAt ? F.formatResetLong(weekly.resetAt) : '정보 없음';
+      const t5 = fiveHour && fiveHour.resetAt ? F.formatResetLong(fiveHour.resetAt, language) : I18N.t(language, 'noInfo');
+      const t7 = weekly && weekly.resetAt ? F.formatResetLong(weekly.resetAt, language) : I18N.t(language, 'noInfo');
 
       const updatedStr = data && data.updatedAt
-        ? new Date(data.updatedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })
-        : '미동기화';
+        ? new Date(data.updatedAt).toLocaleTimeString(I18N.locale(language), { hour: '2-digit', minute: '2-digit' })
+        : I18N.t(language, 'notSynced');
 
       tooltip.textContent =
-        `5시간 ${modeLabel}: ${p5 != null ? p5 + '%' : '--'} (${t5})\n` +
-        `1주일 ${modeLabel}: ${p7 != null ? p7 + '%' : '--'} (${t7})\n` +
-        `갱신: ${updatedStr} · 클릭: 새로고침 / Shift+클릭: 사용량 페이지`;
+        `${I18N.t(language, 'fiveHour')} ${modeLabel}: ${p5 != null ? p5 + '%' : '--'} (${t5})\n` +
+        `${I18N.t(language, 'weekly')} ${modeLabel}: ${p7 != null ? p7 + '%' : '--'} (${t7})\n` +
+        I18N.t(language, 'tooltipFooter', { time: updatedStr });
     }
 
     return { root, render };

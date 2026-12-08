@@ -2,12 +2,15 @@
   'use strict';
 
   const F = window.AIQuotaFormat;
+  const I18N = globalThis.AIQuotaI18n;
   const PROVIDERS = ['gemini', 'claude', 'chatgpt'];
+  const INSTALL_BASE_URL = 'https://raw.githubusercontent.com/LSapee/ai-quota-bar/main/scripts';
 
   let state = { settings: null, data: {} };
 
   let settingsSaveQueue = Promise.resolve();
   let storageRevision = 0;
+  let aiq = { os: null, connected: false };
 
   function providerOrder() {
     const saved = Array.isArray(state.settings.providerOrder) ? state.settings.providerOrder : [];
@@ -79,6 +82,61 @@
     });
   }
 
+  function currentLanguage() {
+    return I18N.normalize(state.settings && state.settings.language);
+  }
+
+  function tr(key, params) {
+    return I18N.t(currentLanguage(), key, params);
+  }
+
+  function applyLanguage() {
+    const language = currentLanguage();
+    if (document.documentElement.lang !== language) setStatus('');
+    document.documentElement.lang = language;
+    document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = tr(el.dataset.i18n); });
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = tr(el.dataset.i18nTitle); });
+    document.querySelectorAll('.drag-handle').forEach((el) => {
+      el.setAttribute('aria-label', tr('reorder', { name: el.dataset.name }));
+    });
+    const languageSel = document.getElementById('select-language');
+    if (languageSel) languageSel.value = language;
+    renderAiq();
+  }
+
+  function buildInstallCommand(os, extensionId) {
+    if (os === 'mac') return `curl -fsSL ${INSTALL_BASE_URL}/install-native-host.sh | sh -s -- ${extensionId}`;
+    if (os === 'win') return `& ([scriptblock]::Create((irm ${INSTALL_BASE_URL}/install-native-host.ps1))) -ExtensionId ${extensionId}`;
+    return null;
+  }
+
+  function renderAiq() {
+    const section = document.getElementById('aiq-section');
+    section.hidden = !buildInstallCommand(aiq.os, chrome.runtime.id);
+    const status = document.getElementById('aiq-status');
+    status.textContent = tr(aiq.connected ? 'aiqConnected' : 'aiqNotConnected');
+    status.classList.toggle('is-connected', aiq.connected);
+    document.getElementById('btn-copy-aiq').textContent = tr(aiq.connected ? 'aiqCopyUpdate' : 'aiqCopyInstall');
+  }
+
+  async function loadAiqStatus() {
+    const [platform, native] = await Promise.all([
+      chrome.runtime.getPlatformInfo(),
+      chrome.runtime.sendMessage({ type: 'GET_NATIVE_STATUS' }).catch(() => null)
+    ]);
+    aiq = { os: platform.os, connected: Boolean(native && native.connected) };
+    renderAiq();
+  }
+
+  async function copyInstallCommand() {
+    try {
+      await navigator.clipboard.writeText(buildInstallCommand(aiq.os, chrome.runtime.id));
+      setStatus(tr('aiqCopied', { terminal: aiq.os === 'win' ? 'PowerShell' : tr('terminal') }));
+    } catch {
+      setStatus(tr('aiqCopyFailed'));
+    }
+  }
+
   function setStatus(text) {
     const el = document.getElementById('status-msg');
     if (el) el.textContent = text || '';
@@ -105,7 +163,7 @@
         barEl.className = `fill tier-${tier}`;
       }
       if (pctEl) pctEl.textContent = pct != null ? `${pct}%` : '--%';
-      if (timeEl) timeEl.textContent = win && win.resetAt ? F.formatResetCountdown(win.resetAt) : '--:--';
+      if (timeEl) timeEl.textContent = win && win.resetAt ? F.formatResetCountdown(win.resetAt, currentLanguage()) : '--:--';
     };
 
     update('5h', data && data.fiveHour);
@@ -114,6 +172,7 @@
 
   function renderAll() {
     if (!state.settings) return;
+    applyLanguage();
     const cards = document.querySelector('.cards');
     for (const p of providerOrder()) {
       const card = cards.querySelector(`.card[data-provider="${p}"]`);
@@ -153,19 +212,20 @@
     settingsSaveQueue = settingsSaveQueue.then(async () => {
       const res = await chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings });
       if (!res || !res.ok) throw new Error('settings_save_failed');
-    }).catch(() => setStatus('설정을 저장하지 못했습니다. 다시 시도해 주세요.'));
+    }).catch(() => setStatus(tr('saveFailed')));
     return settingsSaveQueue;
   }
 
   async function syncProvider(provider) {
-    setStatus(`${provider.toUpperCase()} 동기화 중...`);
+    const name = provider.toUpperCase();
+    setStatus(tr('syncing', { name }));
     const res = await chrome.runtime.sendMessage({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider });
     await loadState();
     if (res && res.ok) {
-      setStatus(`${provider.toUpperCase()} 동기화 완료`);
+      setStatus(tr('syncDone', { name }));
     } else {
       const detail = res && res.error ? ` (${res.error})` : '';
-      setStatus(`${provider.toUpperCase()} 자동 동기화 실패${detail}`);
+      setStatus(tr('syncFailed', { name, detail }));
     }
   }
 
@@ -183,8 +243,14 @@
   chrome.storage.onChanged.addListener(handleStorageChange);
 
   document.addEventListener('DOMContentLoaded', async () => {
-    await loadState();
+    try {
+      await loadState();
+    } finally {
+      document.body.classList.remove('is-loading');
+    }
     setupReordering();
+    loadAiqStatus();
+    document.getElementById('btn-copy-aiq').addEventListener('click', copyInstallCommand);
 
     for (const p of PROVIDERS) {
       const cb = document.getElementById(`toggle-${p}`);
@@ -204,16 +270,21 @@
     const syncAllBtn = document.getElementById('btn-sync-all');
     if (syncAllBtn) {
       syncAllBtn.addEventListener('click', async () => {
-        setStatus('전체 동기화 중...');
+        setStatus(tr('syncingAll'));
         await Promise.all(PROVIDERS.filter((p) => state.settings.enabled[p]).map((p) => chrome.runtime.sendMessage({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: p }).catch(() => null)));
         await loadState();
-        setStatus('동기화 요청 완료');
+        setStatus(tr('syncAllDone'));
       });
     }
 
     const modeSel = document.getElementById('select-display-mode');
     if (modeSel) {
       modeSel.addEventListener('change', () => saveSettings({ displayMode: modeSel.value }));
+    }
+
+    const languageSel = document.getElementById('select-language');
+    if (languageSel) {
+      languageSel.addEventListener('change', () => saveSettings({ language: languageSel.value }));
     }
   });
 })();

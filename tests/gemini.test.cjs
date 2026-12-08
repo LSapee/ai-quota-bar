@@ -15,6 +15,7 @@ function setup(now = Date.now()) {
     onMessage: { addListener() {} }
   } };
   const context = vm.createContext({ window, document, chrome, Date: FixedDate, location: { pathname: '/' } });
+  vm.runInContext(fs.readFileSync(require.resolve('../shared/i18n.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(require.resolve('../shared/format.js'), 'utf8'), context);
   const source = fs.readFileSync(require.resolve('../providers/gemini.js'), 'utf8');
   const marker = '  // If user directly visits gemini.google.com/usage, scrape passively too';
