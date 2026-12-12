@@ -85,7 +85,7 @@ macOSで`aiq.sock`がない場合は、Chromeと接続されていない状態�
 | --- | --- |
 | Claude | `/api/organizations/{id}/usage` |
 | ChatGPT | `/backend-api/wham/usage` |
-| Gemini | `/_/BardChatUi/data/batchexecute` (RPC `qpEbW`) |
+| Gemini | `/usage`ページのHTMLに事前に含まれる使用量データ。ページが使うクエリ識別子を覚え、以降は`/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery` (`UsagePageQuery`)で取得 |
 
 公開APIではないため、サービスが変更されると取得に失敗することがあります。Geminiの取得に失敗した場合は、[使用量ページ](https://gemini.google.com/usage)を直接開いてください。ページが韓国語または英語で表示されている場合は、画面の値を読み取ります。
 

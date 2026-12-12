@@ -42,7 +42,7 @@ function setup(refresh = () => Promise.resolve()) {
   const widget = window.AIQuotaUI.createWidget({ provider: 'chatgpt', onManualRefresh: () => { calls++; return refresh(); } });
   const anchor = element();
   anchor.getBoundingClientRect = () => ({ left: 0, right: 200, top: 720, bottom: 780, width: 200, height: 60 });
-  window.AIQuotaUI.mountWidget(widget.root, { container: anchor });
+  window.AIQuotaUI.mountWidget(widget.root, anchor);
   async function advance(ms) {
     const end = now + ms;
     while (true) {

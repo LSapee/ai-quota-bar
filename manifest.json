@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "AI Quota Bar — AI 사용량 대시보드",
-  "version": "1.0.3",
+  "name": "__MSG_extName__",
+  "version": "1.0.4",
+  "default_locale": "ko",
   "minimum_chrome_version": "116",
-  "description": "Gemini, Claude, ChatGPT 웹 좌측 하단 프로필 옆에 5시간·1주일 남은 할당량(%)과 초기화 남은 시간을 표시합니다.",
+  "description": "__MSG_extDescription__",
   "permissions": [
     "storage",
     "alarms",
@@ -19,7 +20,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "AI Quota Bar",
+    "default_title": "__MSG_actionTitle__",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -34,19 +35,31 @@
   "content_scripts": [
     {
       "matches": ["https://gemini.google.com/*"],
-      "js": ["shared/i18n.js", "shared/format.js", "shared/ui.js", "shared/gemini-api.js", "providers/gemini.js"],
+      "js": [
+        "shared/i18n.js", "shared/format.js", "shared/ui.js",
+        "shared/provider-api.js", "shared/gemini-api.js", "shared/provider-runtime.js",
+        "providers/gemini.js"
+      ],
       "css": ["content.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://claude.ai/*"],
-      "js": ["shared/i18n.js", "shared/format.js", "shared/ui.js", "providers/claude.js"],
+      "js": [
+        "shared/i18n.js", "shared/format.js", "shared/ui.js",
+        "shared/provider-api.js", "shared/claude-api.js", "shared/provider-runtime.js",
+        "providers/claude.js"
+      ],
       "css": ["content.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://chatgpt.com/*"],
-      "js": ["shared/i18n.js", "shared/format.js", "shared/ui.js", "providers/chatgpt.js"],
+      "js": [
+        "shared/i18n.js", "shared/format.js", "shared/ui.js",
+        "shared/provider-api.js", "shared/chatgpt-api.js", "shared/provider-runtime.js",
+        "providers/chatgpt.js"
+      ],
       "css": ["content.css"],
       "run_at": "document_idle"
     }

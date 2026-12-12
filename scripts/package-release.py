@@ -9,10 +9,14 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     'manifest.json', 'background.js',
     'popup.html', 'popup.css', 'popup.js', 'content.css',
-    'shared/i18n.js', 'shared/format.js', 'shared/ui.js', 'shared/gemini-api.js',
+    'shared/i18n.js', 'shared/format.js', 'shared/ui.js',
+    'shared/provider-api.js', 'shared/provider-runtime.js',
+    'shared/gemini-api.js', 'shared/claude-api.js', 'shared/chatgpt-api.js',
     'providers/gemini.js', 'providers/claude.js', 'providers/chatgpt.js',
     'icons/icon16.png', 'icons/icon48.png', 'icons/icon128.png',
+    '_locales/ko/messages.json', '_locales/en/messages.json', '_locales/ja/messages.json',
 )
+MESSAGE_PATTERN = re.compile(r'__MSG_(\w+)__')
 
 
 def validate_release():
@@ -26,7 +30,23 @@ def validate_release():
     references.extend(manifest['action']['default_icon'].values())
     for entry in manifest['content_scripts']:
         references.extend(entry.get('js', []) + entry.get('css', []))
-    references.extend(('shared/i18n.js', 'shared/gemini-api.js'))
+    worker = (ROOT / manifest['background']['service_worker']).read_text()
+    imports = re.search(r'importScripts\(([^)]*)\)', worker)
+    references.extend(re.findall(r"'([^']+)'", imports.group(1)) if imports else ())
+    default_locale = manifest.get('default_locale')
+    used_messages = set(MESSAGE_PATTERN.findall(json.dumps(manifest)))
+    if used_messages and not default_locale:
+        raise ValueError('default_locale required for __MSG_ keys')
+    locales = [name for name in FILES if name.startswith('_locales/')]
+    if default_locale and f'_locales/{default_locale}/messages.json' not in locales:
+        raise ValueError(f'Missing default locale: {default_locale}')
+    for name in locales:
+        messages = json.loads((ROOT / name).read_text())
+        missing = used_messages - set(messages)
+        if missing:
+            raise ValueError(f'{name} is missing messages: {sorted(missing)}')
+        if len(messages.get('extDescription', {}).get('message', '')) > 132:
+            raise ValueError(f'{name}: description longer than 132 characters')
     for name in FILES:
         path = ROOT / name
         if not path.is_file() or path.is_symlink():

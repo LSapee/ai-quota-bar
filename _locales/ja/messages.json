@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "AI Quota Bar — AI使用量ダッシュボード",
+    "description": "Extension name shown in Chrome and the Web Store."
+  },
+  "extDescription": {
+    "message": "Gemini・Claude・ChatGPTのWeb画面左下のプロフィール横に、5時間・1週間の残り使用量(%)とリセットまでの時間を表示します。",
+    "description": "Extension description shown in Chrome and the Web Store (max 132 characters)."
+  },
+  "actionTitle": {
+    "message": "AI Quota Bar",
+    "description": "Tooltip of the toolbar button."
+  }
+}

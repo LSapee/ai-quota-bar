@@ -1,16 +1,16 @@
 // Gemini Provider (gemini.google.com)
-// 1) Fetches live 5-hour & weekly quota via the same-origin Gemini usage RPC.
+// 1) Usage fetching lives in shared/gemini-api.js; lifecycle and sync in shared/provider-runtime.js.
 // 2) On /usage opened by the user: parses rendered quota as a passive fallback.
-// 3) On main Gemini web UI: injects the 2-row quota bar right next to the bottom-left profile name & plan badge.
+// 3) On main Gemini web UI: finds the bottom-left profile row used as the widget hover target.
 (() => {
   'use strict';
 
   const PROVIDER = 'gemini';
   const GEMINI_PARSER_VERSION = 2;
   const USAGE_URL = 'https://gemini.google.com/usage';
+  const SCRAPE_INTERVAL_MS = 500;
+  const SCRAPE_MAX_ATTEMPTS = 24;
   const F = window.AIQuotaFormat;
-  const UI = window.AIQuotaUI;
-  const API = globalThis.AIQuotaGeminiAPI;
 
   const isUsagePage = () => location.pathname.startsWith('/usage');
 
@@ -109,43 +109,6 @@
     return quota.fiveHour || quota.weekly ? { ...quota, parserVersion: GEMINI_PARSER_VERSION } : null;
   }
 
-  function runUsagePageScraper() {
-    let sent = false;
-    let attempts = 0;
-    const maxAttempts = 24; // ~12 seconds
-
-    const tryParse = () => {
-      if (sent) return true;
-      if (!chrome.runtime || !chrome.runtime.id) return true;
-      attempts++;
-      const parsed = parseGeminiUsageDOM();
-      if (parsed && (parsed.fiveHour || parsed.weekly)) {
-        sent = true;
-        try {
-          chrome.runtime.sendMessage({
-            type: 'GEMINI_USAGE_PARSED',
-            source: 'usage_page',
-            data: parsed
-          }).catch(() => {});
-        } catch {
-          // Extension was reloaded; this orphaned script can no longer message it.
-        }
-        return true;
-      }
-      return attempts >= maxAttempts;
-    };
-
-    const timer = setInterval(() => {
-      if (tryParse()) clearInterval(timer);
-    }, 500);
-    tryParse();
-  }
-
-  // If user directly visits gemini.google.com/usage, scrape passively too
-  if (isUsagePage()) {
-    runUsagePageScraper();
-  }
-
   // ---------------------------------------------------------------------------
   // Part 2: Sidebar Profile Row Anchor Finder for Gemini Web UI
   // Matches the user's screenshot:
@@ -179,12 +142,10 @@
 
   function findGeminiProfileAnchor() {
     const sidebar = findGeminiSidebar();
-    if (!sidebar) return { collapsed: false, anchor: null };
+    if (!sidebar) return null;
 
-    // If sidebar is collapsed to mini rail (< 170px), hide inline widget
-    if (sidebar.rect.width < 170) {
-      return { collapsed: true, anchor: null };
-    }
+    // Collapsed mini rail (< 170px): let the shared fallback pick the hover target
+    if (sidebar.rect.width < 170) return null;
 
     const root = sidebar.el;
     const bottomThreshold = window.innerHeight - 170;
@@ -226,10 +187,7 @@
           // Ensure flex row alignment
           const cs = getComputedStyle(row);
           if (cs.display === 'flex' || cs.display === 'inline-flex') {
-            return {
-              collapsed: false,
-              anchor: { container: row, insertBefore: gearBtn }
-            };
+            return row;
           }
         }
         row = row.parentElement;
@@ -254,132 +212,60 @@
           r.height <= 96 &&
           (cs.display === 'flex' || cs.display === 'inline-flex')
         ) {
-          // Insert before last icon button if present, otherwise append
-          const lastBtn = row.querySelector(':scope > button:last-child');
-          return {
-            collapsed: false,
-            anchor: { container: row, insertBefore: lastBtn || null }
-          };
+          return row;
         }
         row = row.parentElement;
       }
     }
 
-    return { collapsed: false, anchor: null };
+    return null;
   }
 
   // ---------------------------------------------------------------------------
-  // Part 3: Lifecycle, Sync, and Live Countdown
+  // Part 3: Lifecycle (shared runtime) and the /usage page fallback scraper
   // ---------------------------------------------------------------------------
-  let currentSettings = null;
-  let currentQuota = null;
-  let widget = null;
-  let lastSyncAttempt = 0;
+  let scraperTimer = null;
+  let scrapedThisVisit = false;
+  let runtime = null;
 
-  async function syncGeminiQuota(force = false) {
-    const now = Date.now();
-    if (!force && now - lastSyncAttempt < 60000) return { ok: false, error: 'throttled' };
-    lastSyncAttempt = now;
-    try {
-      return await chrome.runtime.sendMessage({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: PROVIDER });
-    } catch (err) {
-      return { ok: false, error: String(err && err.message ? err.message : err) };
-    }
+  function stopUsagePageScraper() {
+    if (scraperTimer) clearInterval(scraperTimer);
+    scraperTimer = null;
   }
 
-  async function fetchAndSaveGeminiQuota() {
-    try {
-      const quota = await API.fetchUsage(API.accountPrefix(location.pathname));
-      const parsed = { ...quota, source: 'gemini_api', error: null };
-      const saved = await chrome.runtime.sendMessage({
-        type: 'SAVE_PROVIDER_QUOTA',
-        provider: PROVIDER,
-        data: parsed
-      });
-      if (!saved || !saved.ok) throw new Error((saved && saved.error) || 'quota_save_failed');
-      currentQuota = saved.data;
-      renderIfReady();
-      return { ok: true, data: saved.data };
-    } catch (err) {
-      return { ok: false, error: String(err && err.message ? err.message : err) };
-    }
-  }
-
-  function renderIfReady() {
-    if (!currentSettings) return;
-    const enabled = currentSettings.enabled && currentSettings.enabled[PROVIDER];
-    if (!enabled) {
-      if (widget && widget.root.parentElement) widget.root.remove();
+  function syncUsagePageScraper() {
+    if (!isUsagePage()) {
+      scrapedThisVisit = false;
+      stopUsagePageScraper();
       return;
     }
-
-    if (!widget) {
-      widget = UI.createWidget({
-        provider: PROVIDER,
-        usageUrl: USAGE_URL,
-        onManualRefresh: () => syncGeminiQuota(true)
-      });
-    }
-
-    const { anchor } = findGeminiProfileAnchor();
-    const sidebar = findGeminiSidebar();
-    UI.mountWidget(widget.root, anchor, { sidebar: sidebar ? sidebar.el : null });
-    widget.render(currentQuota, currentSettings);
+    if (scrapedThisVisit || scraperTimer) return;
+    let attempts = 0;
+    const tryParse = () => {
+      attempts++;
+      const parsed = parseGeminiUsageDOM();
+      if (parsed) {
+        scrapedThisVisit = true;
+        stopUsagePageScraper();
+        runtime.saveQuota(parsed, 'usage_page').catch(() => {});
+      } else if (attempts >= SCRAPE_MAX_ATTEMPTS) {
+        stopUsagePageScraper();
+      }
+    };
+    scraperTimer = setInterval(tryParse, SCRAPE_INTERVAL_MS);
+    tryParse();
   }
 
-  async function init() {
-    try {
-      const state = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
-      if (state && state.ok) {
-        currentSettings = state.settings;
-        currentQuota = (state.data && state.data[PROVIDER]) || null;
-      }
-    } catch {
-      return;
-    }
+  window.AIQuotaGeminiPage = { extractPctFromBlock, parseGeminiUsageDOM, parseGeminiResetTime };
 
-    renderIfReady();
-
-    // Auto-sync on page load if no data yet or stale (> 10 min)
-    const stale = !currentQuota || !currentQuota.updatedAt || (Date.now() - currentQuota.updatedAt > 10 * 60000);
-    if (stale && currentSettings && currentSettings.enabled && currentSettings.enabled[PROVIDER]) {
-      setTimeout(() => syncGeminiQuota(false), 2500);
-    }
-
-    // Watch DOM mutations (sidebar expand/collapse, SPA route changes)
-    let mountDebounce = null;
-    const observer = new MutationObserver(() => {
-      if (mountDebounce) return;
-      mountDebounce = setTimeout(() => {
-        mountDebounce = null;
-        if (isUsagePage()) runUsagePageScraper();
-        renderIfReady();
-      }, 400);
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-
-    // Live countdown refresh every 30s
-    setInterval(() => {
-      if (widget && currentSettings) {
-        widget.render(currentQuota, currentSettings);
-      }
-    }, 30000);
-  }
-
-  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (!msg) return false;
-    if (msg.type === 'QUOTA_UPDATED' && msg.provider === PROVIDER) {
-      currentQuota = msg.data;
-      renderIfReady();
-    } else if (msg.type === 'SETTINGS_UPDATED') {
-      currentSettings = msg.settings;
-      renderIfReady();
-    } else if (msg.type === 'FORCE_SYNC_PROVIDER') {
-      fetchAndSaveGeminiQuota().then(sendResponse);
-      return true;
-    }
-    return false;
+  runtime = window.AIQuotaProviderRuntime.start({
+    provider: PROVIDER,
+    usageUrl: USAGE_URL,
+    findSidebar: () => {
+      const sidebar = findGeminiSidebar();
+      return sidebar ? sidebar.el : null;
+    },
+    findProfileTarget: () => findGeminiProfileAnchor(),
+    onPageChange: syncUsagePageScraper
   });
-
-  init();
 })();

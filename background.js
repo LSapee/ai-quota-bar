@@ -1,6 +1,12 @@
 // Background Service Worker (Manifest V3)
 // Handles periodic sync alarms, direct provider usage sync, and state storage.
-importScripts('shared/i18n.js', 'shared/gemini-api.js');
+importScripts(
+  'shared/i18n.js',
+  'shared/provider-api.js',
+  'shared/gemini-api.js',
+  'shared/claude-api.js',
+  'shared/chatgpt-api.js'
+);
 
 const STORAGE_KEY_DATA = 'ai_quota_data_v1';
 const STORAGE_KEY_SETTINGS = 'ai_quota_settings_v1';
@@ -13,8 +19,7 @@ const DEFAULT_SETTINGS = {
   },
   providerOrder: ['gemini', 'claude', 'chatgpt'],
   language: globalThis.AIQuotaI18n.DEFAULT_LANGUAGE,
-  displayMode: 'remaining', // 'remaining' (남은 양 %) | 'used' (사용량 %)
-  syncIntervalMinutes: 10
+  displayMode: 'remaining' // 'remaining' (남은 양 %) | 'used' (사용량 %)
 };
 
 let quotaSaveQueue = Promise.resolve();
@@ -30,23 +35,71 @@ const NATIVE_SETTLE_MS = 500;
 const LIVE_REFRESH_TTL_MS = 5000;
 const PROVIDER_SYNC_TIMEOUT_MS = 20000;
 const NATIVE_COMMANDS = ['get', 'refresh'];
+const DISPLAY_MODES = ['remaining', 'used'];
+const QUOTA_TEXT_MAX = 200;
+const PERIODIC_ALARM = 'ai_quota_periodic_sync';
+const PERIODIC_SYNC_PROVIDERS = ['claude', 'chatgpt'];
+const PERIODIC_SYNC_MINUTES = 10;
+const API = globalThis.AIQuotaProviderAPI;
 let nativePort = null;
 let nativePortOpenedAt = 0;
 let nativeReconnectTimer = null;
-let cachedClaudeOrgId = null;
 const providerSyncInFlight = {};
 const lastLiveRefreshAt = {};
 
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sanitizeProviderOrder(order) {
+  const valid = Array.isArray(order) ? order.filter((p, i) => PROVIDERS.includes(p) && order.indexOf(p) === i) : [];
+  return [...valid, ...PROVIDERS.filter((p) => !valid.includes(p))];
+}
+
+function sanitizeSettings(input, base = DEFAULT_SETTINGS) {
+  const src = isPlainObject(input) ? input : {};
+  const enabledSrc = isPlainObject(src.enabled) ? src.enabled : {};
+  const enabled = {};
+  for (const provider of PROVIDERS) {
+    enabled[provider] = typeof enabledSrc[provider] === 'boolean' ? enabledSrc[provider] : base.enabled[provider];
+  }
+  return {
+    enabled,
+    providerOrder: sanitizeProviderOrder('providerOrder' in src ? src.providerOrder : base.providerOrder),
+    language: globalThis.AIQuotaI18n.normalize('language' in src ? src.language : base.language),
+    displayMode: DISPLAY_MODES.includes(src.displayMode) ? src.displayMode : base.displayMode
+  };
+}
+
+function sanitizeWindow(value) {
+  if (!isPlainObject(value)) return null;
+  const remainingPct = API.clampPct(value.remainingPct);
+  const resetAt = Number(value.resetAt);
+  const out = {
+    remainingPct,
+    resetAt: value.resetAt != null && Number.isFinite(resetAt) && resetAt > 0 ? resetAt : null
+  };
+  return out.remainingPct == null && out.resetAt == null ? null : out;
+}
+
+function sanitizeText(value) {
+  return typeof value === 'string' && value ? value.slice(0, QUOTA_TEXT_MAX) : null;
+}
+
+function sanitizeQuota(payload) {
+  if (!isPlainObject(payload)) throw new Error('invalid_quota_data');
+  const out = {};
+  if ('fiveHour' in payload) out.fiveHour = sanitizeWindow(payload.fiveHour);
+  if ('weekly' in payload) out.weekly = sanitizeWindow(payload.weekly);
+  if ('source' in payload) out.source = sanitizeText(payload.source);
+  if ('error' in payload) out.error = sanitizeText(payload.error);
+  if (Number.isInteger(payload.parserVersion)) out.parserVersion = payload.parserVersion;
+  return out;
+}
+
 async function getSettings() {
   const res = await chrome.storage.local.get(STORAGE_KEY_SETTINGS);
-  return {
-    ...DEFAULT_SETTINGS,
-    ...(res[STORAGE_KEY_SETTINGS] || {}),
-    enabled: {
-      ...DEFAULT_SETTINGS.enabled,
-      ...((res[STORAGE_KEY_SETTINGS] && res[STORAGE_KEY_SETTINGS].enabled) || {})
-    }
-  };
+  return sanitizeSettings(res[STORAGE_KEY_SETTINGS]);
 }
 
 async function getAllQuotaData() {
@@ -58,15 +111,13 @@ function saveProviderQuota(provider, payload) {
   // All providers share one storage object: serialize read-modify-write operations.
   const operation = quotaSaveQueue.then(async () => {
     if (!PROVIDERS.includes(provider)) throw new Error('invalid_provider');
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-      throw new Error('invalid_quota_data');
-    }
+    const clean = sanitizeQuota(payload);
     const current = await getAllQuotaData();
     const next = {
       ...current,
       [provider]: {
         ...(current[provider] || {}),
-        ...payload,
+        ...clean,
         updatedAt: Date.now()
       }
     };
@@ -79,125 +130,42 @@ function saveProviderQuota(provider, payload) {
   return operation;
 }
 
-async function broadcastQuotaUpdate(provider, data) {
-  const patterns = {
-    gemini: 'https://gemini.google.com/*',
-    claude: 'https://claude.ai/*',
-    chatgpt: 'https://chatgpt.com/*'
-  };
-  const url = patterns[provider];
-  if (!url) return;
-  try {
-    const tabs = await chrome.tabs.query({ url });
-    for (const tab of tabs) {
-      if (tab.id != null) {
-        chrome.tabs.sendMessage(tab.id, {
-          type: 'QUOTA_UPDATED',
-          provider,
-          data
-        }).catch(() => {});
-      }
-    }
-  } catch {
-    // Ignore tab query errors
-  }
-}
-
-function clampPct(value) {
-  if (value == null || Number.isNaN(Number(value))) return null;
-  return Math.max(0, Math.min(100, Math.round(Number(value))));
-}
-
-function errorText(err) {
-  return String(err && err.message ? err.message : err);
-}
-
-async function fetchJson(url, headers = {}) {
-  const res = await fetch(url, {
-    credentials: 'include',
-    cache: 'no-store',
-    headers: { Accept: 'application/json', ...headers }
-  });
-  if (!res.ok) throw new Error(`http_${res.status}`);
-  return res.json();
-}
-
-function parseClaudeWindow(w) {
-  if (!w || w.utilization == null) return null;
-  const resetAt = w.resets_at ? Date.parse(w.resets_at) : null;
-  return {
-    remainingPct: clampPct(100 - Number(w.utilization)),
-    resetAt: Number.isNaN(resetAt) ? null : resetAt
-  };
-}
-
-async function fetchClaudeUsage() {
-  if (!cachedClaudeOrgId) {
-    const list = await fetchJson('https://claude.ai/api/organizations');
-    if (!Array.isArray(list) || list.length === 0) throw new Error('no_org_found');
-    const chatOrg = list.find((o) => Array.isArray(o.capabilities) && o.capabilities.includes('chat')) || list[0];
-    cachedClaudeOrgId = chatOrg.uuid || chatOrg.id;
-  }
-  let json;
-  try {
-    json = await fetchJson(`https://claude.ai/api/organizations/${encodeURIComponent(cachedClaudeOrgId)}/usage`);
-  } catch (err) {
-    cachedClaudeOrgId = null;
-    throw err;
-  }
-  return {
-    fiveHour: parseClaudeWindow(json.five_hour),
-    weekly: parseClaudeWindow(json.seven_day)
-  };
-}
-
-function parseChatGPTWindow(w) {
-  if (!w) return null;
-  let remainingPct = null;
-  if (w.used_percent != null) {
-    remainingPct = clampPct(100 - Number(w.used_percent));
-  } else if (w.remaining_percent != null) {
-    remainingPct = clampPct(Number(w.remaining_percent));
-  }
-  let resetAt = null;
-  if (w.reset_at != null) {
-    const n = Number(w.reset_at);
-    if (!Number.isNaN(n)) {
-      resetAt = n < 1e12 ? n * 1000 : n;
-    } else {
-      const ts = Date.parse(w.reset_at);
-      if (!Number.isNaN(ts)) resetAt = ts;
-    }
-  } else if (w.reset_after_seconds != null) {
-    resetAt = Date.now() + Number(w.reset_after_seconds) * 1000;
-  }
-  if (remainingPct == null && resetAt == null) return null;
-  return { remainingPct, resetAt };
-}
-
-async function fetchChatGPTUsage() {
-  const session = await fetchJson('https://chatgpt.com/api/auth/session');
-  if (!session || !session.accessToken) throw new Error('no_access_token');
-  const json = await fetchJson('https://chatgpt.com/backend-api/wham/usage', {
-    Authorization: `Bearer ${session.accessToken}`
-  });
-  const rl = json.rate_limit || json;
-  return {
-    fiveHour: parseChatGPTWindow(rl.primary_window || rl.five_hour),
-    weekly: parseChatGPTWindow(rl.secondary_window || rl.weekly || rl.seven_day)
-  };
-}
-
-const PROVIDER_FETCHERS = {
-  gemini: () => globalThis.AIQuotaGeminiAPI.fetchUsage(''),
-  claude: fetchClaudeUsage,
-  chatgpt: fetchChatGPTUsage
-};
-
-async function syncProviderViaTab(provider) {
+async function sendToProviderTabs(provider, message) {
   const tabs = await chrome.tabs.query({ url: TAB_PATTERNS[provider] }).catch(() => []);
-  const tab = tabs.filter((t) => t.id != null)
-    .sort((a, b) => Number(b.active) - Number(a.active) || (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+  for (const tab of tabs) {
+    if (tab.id != null) chrome.tabs.sendMessage(tab.id, message).catch(() => {});
+  }
+}
+
+async function broadcastQuotaUpdate(provider, data) {
+  await sendToProviderTabs(provider, { type: 'QUOTA_UPDATED', provider, data });
+}
+
+const errorText = API.errorText;
+
+function providerForUrl(url) {
+  if (typeof url !== 'string') return null;
+  for (const provider of PROVIDERS) {
+    if (url.startsWith(TAB_PATTERNS[provider].slice(0, -1))) return provider;
+  }
+  return null;
+}
+
+function tabPathname(tab) {
+  try {
+    return tab && tab.url ? new URL(tab.url).pathname : '';
+  } catch {
+    return '';
+  }
+}
+
+async function findProviderTab(provider) {
+  const tabs = await chrome.tabs.query({ url: TAB_PATTERNS[provider] }).catch(() => []);
+  return tabs.filter((t) => t.id != null)
+    .sort((a, b) => Number(b.active) - Number(a.active) || (b.lastAccessed || 0) - (a.lastAccessed || 0))[0] || null;
+}
+
+async function syncProviderViaTab(provider, tab) {
   if (!tab) return { ok: false, error: 'no_open_tab' };
   try {
     const res = await chrome.tabs.sendMessage(tab.id, { type: 'FORCE_SYNC_PROVIDER' });
@@ -212,14 +180,13 @@ function syncProviderNow(provider) {
   if (providerSyncInFlight[provider]) return providerSyncInFlight[provider];
 
   providerSyncInFlight[provider] = (async () => {
-    const tabRes = await syncProviderViaTab(provider);
+    const tab = await findProviderTab(provider);
+    const tabRes = await syncProviderViaTab(provider, tab);
     if (tabRes && tabRes.ok) return { ...tabRes, via: 'tab' };
-    if (provider === 'gemini' && tabRes.error !== 'no_open_tab') return tabRes;
-    const fetcher = PROVIDER_FETCHERS[provider];
+    if (tab && !tab.url) return { ...tabRes, via: 'none' };
     let directError;
     try {
-      const parsed = await fetcher();
-      if (!parsed.fiveHour && !parsed.weekly) throw new Error('no_quota_data');
+      const parsed = await API.fetchUsage(provider, { pathname: tabPathname(tab) });
       const data = await saveProviderQuota(provider, { ...parsed, source: 'background_api', error: null });
       return { ok: true, data, via: 'background' };
     } catch (err) {
@@ -345,11 +312,58 @@ async function getNativeStatus() {
 }
 
 async function setupAlarms() {
-  const settings = await getSettings();
-  const periodInMinutes = Math.max(5, Number(settings.syncIntervalMinutes) || 10);
-  await chrome.alarms.clear('ai_quota_periodic_sync');
-  chrome.alarms.create('ai_quota_periodic_sync', { periodInMinutes });
+  await chrome.alarms.clear(PERIODIC_ALARM);
+  chrome.alarms.create(PERIODIC_ALARM, { periodInMinutes: PERIODIC_SYNC_MINUTES });
 }
+
+async function syncOpenProviders() {
+  const settings = await getSettings();
+  await Promise.all(PERIODIC_SYNC_PROVIDERS.filter((p) => settings.enabled[p]).map(async (provider) => {
+    if (await findProviderTab(provider)) await syncProviderNow(provider);
+  }));
+}
+
+async function saveSettings(partial) {
+  const current = await getSettings();
+  const src = isPlainObject(partial) ? partial : {};
+  const merged = sanitizeSettings({
+    ...current,
+    ...src,
+    enabled: { ...current.enabled, ...(isPlainObject(src.enabled) ? src.enabled : {}) }
+  }, current);
+  await chrome.storage.local.set({ [STORAGE_KEY_SETTINGS]: merged });
+  await Promise.all(PROVIDERS.map((p) => sendToProviderTabs(p, { type: 'SETTINGS_UPDATED', settings: merged })));
+  return merged;
+}
+
+function senderMayWrite(sender, provider) {
+  const tabProvider = sender && sender.tab ? providerForUrl(sender.tab.url) : null;
+  return !sender || !sender.tab || tabProvider === provider;
+}
+
+const MESSAGE_HANDLERS = {
+  async GET_STATE() {
+    const [settings, data] = await Promise.all([getSettings(), getAllQuotaData()]);
+    return { ok: true, settings, data };
+  },
+  async SAVE_SETTINGS(msg) {
+    return { ok: true, settings: await saveSettings(msg.settings) };
+  },
+  async SAVE_PROVIDER_QUOTA(msg, sender) {
+    if (!PROVIDERS.includes(msg.provider)) return { ok: false, error: 'invalid_provider' };
+    if (!senderMayWrite(sender, msg.provider)) return { ok: false, error: 'provider_mismatch' };
+    const clean = sanitizeQuota(msg.data);
+    if (!clean.fiveHour && !clean.weekly) return { ok: false, error: 'no_quota_data' };
+    return { ok: true, data: await saveProviderQuota(msg.provider, clean) };
+  },
+  async GET_NATIVE_STATUS() {
+    return getNativeStatus();
+  },
+  async SYNC_ACTIVE_TAB_PROVIDER(msg) {
+    if (!PROVIDERS.includes(msg.provider)) return { ok: false, error: 'invalid_provider' };
+    return syncProviderNow(msg.provider);
+  }
+};
 
 chrome.runtime.onInstalled.addListener(async () => {
   const existing = await chrome.storage.local.get(STORAGE_KEY_SETTINGS);
@@ -365,101 +379,18 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name !== 'ai_quota_periodic_sync') return;
+  if (alarm.name !== PERIODIC_ALARM) return;
   connectNativeHost();
-  const settings = await getSettings();
-  if (settings.enabled.gemini) {
-    const geminiTabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' }).catch(() => []);
-    if (geminiTabs.length > 0) {
-      await syncProviderNow('gemini');
-    }
-  }
+  await syncOpenProviders();
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || !msg.type) return false;
-
-  if (msg.type === 'GET_STATE') {
-    (async () => {
-      const [settings, data] = await Promise.all([getSettings(), getAllQuotaData()]);
-      sendResponse({ ok: true, settings, data });
-    })();
-    return true;
-  }
-
-  if (msg.type === 'SAVE_SETTINGS') {
-    (async () => {
-      const current = await getSettings();
-      const merged = {
-        ...current,
-        ...(msg.settings || {}),
-        enabled: {
-          ...current.enabled,
-          ...((msg.settings && msg.settings.enabled) || {})
-        }
-      };
-      await chrome.storage.local.set({ [STORAGE_KEY_SETTINGS]: merged });
-      await setupAlarms();
-      // Notify all supported tabs
-      for (const url of ['https://gemini.google.com/*', 'https://claude.ai/*', 'https://chatgpt.com/*']) {
-        const tabs = await chrome.tabs.query({ url }).catch(() => []);
-        for (const tab of tabs) {
-          if (tab.id != null) {
-            chrome.tabs.sendMessage(tab.id, { type: 'SETTINGS_UPDATED', settings: merged }).catch(() => {});
-          }
-        }
-      }
-      sendResponse({ ok: true, settings: merged });
-    })();
-    return true;
-  }
-
-  if (msg.type === 'SAVE_PROVIDER_QUOTA') {
-    (async () => {
-      try {
-        const saved = await saveProviderQuota(msg.provider, msg.data || {});
-        sendResponse({ ok: true, data: saved });
-      } catch (err) {
-        sendResponse({ ok: false, error: String(err.message || err) });
-      }
-    })();
-    return true;
-  }
-
-  if (msg.type === 'GEMINI_USAGE_PARSED') {
-    if (!msg.data || (!msg.data.fiveHour && !msg.data.weekly)) {
-      sendResponse({ ok: false, error: 'no_quota_data' });
-      return false;
-    }
-    (async () => {
-      const saved = await saveProviderQuota('gemini', {
-        ...(msg.data || {}),
-        source: 'usage_page',
-        error: null
-      });
-      sendResponse({ ok: true, data: saved });
-    })().catch((err) => sendResponse({ ok: false, error: String(err.message || err) }));
-    return true;
-  }
-
-  if (msg.type === 'GET_NATIVE_STATUS') {
-    getNativeStatus().then(sendResponse);
-    return true;
-  }
-
-  if (msg.type === 'SYNC_ACTIVE_TAB_PROVIDER') {
-    (async () => {
-      const provider = msg.provider;
-      if (!PROVIDERS.includes(provider)) {
-        sendResponse({ ok: false, error: 'invalid_provider' });
-        return;
-      }
-      sendResponse(await syncProviderNow(provider));
-    })();
-    return true;
-  }
-
-  return false;
+  const handler = msg && Object.prototype.hasOwnProperty.call(MESSAGE_HANDLERS, msg.type) ? MESSAGE_HANDLERS[msg.type] : null;
+  if (!handler) return false;
+  Promise.resolve()
+    .then(() => handler(msg, sender))
+    .then(sendResponse, (err) => sendResponse({ ok: false, error: errorText(err) }));
+  return true;
 });
 
 connectNativeHost();

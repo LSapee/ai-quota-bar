@@ -17,12 +17,9 @@ function setup(now = Date.now()) {
   const context = vm.createContext({ window, document, chrome, Date: FixedDate, location: { pathname: '/' } });
   vm.runInContext(fs.readFileSync(require.resolve('../shared/i18n.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(require.resolve('../shared/format.js'), 'utf8'), context);
-  const source = fs.readFileSync(require.resolve('../providers/gemini.js'), 'utf8');
-  const marker = '  // If user directly visits gemini.google.com/usage, scrape passively too';
-  assert.ok(source.includes(marker));
-  vm.runInContext(source.replace(marker,
-    '  window.parsers = { extractPctFromBlock, parseGeminiUsageDOM, parseGeminiResetTime };\n' + marker), context);
-  return { ...window.parsers, format: window.AIQuotaFormat, document };
+  window.AIQuotaProviderRuntime = { start: () => ({}) };
+  vm.runInContext(fs.readFileSync(require.resolve('../providers/gemini.js'), 'utf8'), context);
+  return { ...window.AIQuotaGeminiPage, format: window.AIQuotaFormat, document };
 }
 
 function progress(attributes, tagName = 'DIV') {

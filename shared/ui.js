@@ -167,6 +167,9 @@ window.AIQuotaUI = (() => {
   const FALLBACK_HOT_HEIGHT_PX = 76;
   const PROFILE_BOTTOM_ZONE_PX = 100;
   const MIN_TARGET_SIZE_PX = 24;
+  const MIN_EXPANDED_SIDEBAR_PX = 160;
+  const WIDE_BUTTON_BOTTOM_ZONE_PX = 140;
+  const WIDE_BUTTON_MIN_WIDTH_PX = 150;
   let hoverTarget = null;
   let hoverSidebar = null;
   let hoverListening = false;
@@ -298,9 +301,25 @@ window.AIQuotaUI = (() => {
     });
   }
 
-  function mountWidget(widgetEl, anchorInfo, options) {
+  function isFlex(el) {
+    const display = getComputedStyle(el).display;
+    return display === 'flex' || display === 'inline-flex';
+  }
+
+  function findWideBottomButton(sidebarEl) {
+    if (!sidebarEl || sidebarEl.getBoundingClientRect().width < MIN_EXPANDED_SIDEBAR_PX) return null;
+    const minTop = window.innerHeight - WIDE_BUTTON_BOTTOM_ZONE_PX;
+    const buttons = Array.from(sidebarEl.querySelectorAll('button, [role="button"]')).filter((btn) => {
+      const r = btn.getBoundingClientRect();
+      return r.width >= WIDE_BUTTON_MIN_WIDTH_PX && r.height >= 36 && r.height <= 88 && r.top >= minTop;
+    });
+    const last = buttons[buttons.length - 1];
+    return last && isFlex(last) ? last : null;
+  }
+
+  function mountWidget(widgetEl, targetEl, options) {
     hoverSidebar = (options && options.sidebar) || null;
-    hoverTarget = (anchorInfo && anchorInfo.container) || findBottomProfileTarget(hoverSidebar);
+    hoverTarget = targetEl || findBottomProfileTarget(hoverSidebar);
     widgetEl.classList.remove('aqb-inline');
     widgetEl.classList.add('aqb-floating-dock', 'aqb-hover-reveal');
     if (widgetEl.parentElement !== document.body) {
@@ -314,6 +333,8 @@ window.AIQuotaUI = (() => {
   return {
     WIDGET_ID,
     createWidget,
+    isFlex,
+    findWideBottomButton,
     mountWidget
   };
 })();

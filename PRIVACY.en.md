@@ -2,7 +2,7 @@
 
 [한국어](./PRIVACY.md) · **English** · [日本語](./PRIVACY.ja.md)
 
-Last updated: December 8, 2026 · Applies to version: 1.0.3
+Last updated: December 13, 2026 · Applies to version: 1.0.4
 
 AI Quota Bar is an independent browser extension that reads the usage provided by Gemini, Claude and ChatGPT and shows the percentage left and the time until it resets. This document also covers the `aiq` terminal tool, which is installed separately. Send privacy questions to **dlworhks94@gmail.com**.
 
@@ -12,8 +12,8 @@ AI Quota Bar is an independent browser extension that reads the usage provided b
 | --- | --- |
 | 5-hour and weekly usage or remaining percentage for each service, and reset times | Shows usage bars and countdowns. Values that are not provided are shown as unknown. |
 | Metadata such as update time, collection path, parser version and error status | Handles usage sync and display. |
-| Which services are enabled, card order, language, display mode and sync interval | Keeps the settings you choose. |
-| Sign-in sessions and authentication information | Requests usage from each service you are signed in to. For Gemini, the extension temporarily reads a request security token and session identifier from the HTML of the `/app` page and uses them only for the Gemini usage request. For ChatGPT, it temporarily reads an access token from the session response and uses it in the authorization header of the ChatGPT usage request. It does not ask for your password and does not save tokens in extension storage. |
+| Which services are enabled, card order, language and display mode | Keeps the settings you choose. |
+| Sign-in sessions and authentication information | Requests usage from each service you are signed in to. For Gemini, the extension requests usage limits using the current sign-in session. For ChatGPT, it temporarily reads an access token from the session response and uses it in the authorization header of the ChatGPT usage request. It does not ask for your password and does not save tokens in extension storage. |
 | Claude organization identifier | Reads the response to choose which organization's usage to fetch, and keeps the identifier in page memory. |
 | Page URLs, DOM elements and usage page content of supported services | Finds the target tab and decides where to place the widget. If you open the Gemini usage page yourself, the extension also reads the usage shown on screen. It has no feature that collects or stores your general browsing history. |
 
@@ -40,7 +40,7 @@ When `aiq` cannot connect to the extension, or is used without it, it fetches us
 ## Permissions
 
 - `storage`: Stores usage and settings locally.
-- `alarms`: Schedules periodic Gemini sync and, if installed, periodically rechecks the connection to the local `aiq` host.
+- `alarms`: Schedules periodic sync for Claude and ChatGPT when their tab is open (Gemini is not synced periodically) and, if installed, periodically rechecks the connection to the local `aiq` host.
 - `nativeMessaging`: Exchanges usage numbers with the `aiq` terminal tool on the same computer, only if you have installed the local host. If it is not installed, only the connection attempt fails and nothing else is affected.
 - Host access to the three services: Used to fetch usage while signed in and to show the widget on the page. Usage for all three services can be fetched in the background even when no tab for that service is open.
 

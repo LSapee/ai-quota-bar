@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "AI Quota Bar — AI Usage Dashboard",
+    "description": "Extension name shown in Chrome and the Web Store."
+  },
+  "extDescription": {
+    "message": "Shows remaining 5-hour and weekly quota (%) and time until reset next to your profile in Gemini, Claude and ChatGPT web.",
+    "description": "Extension description shown in Chrome and the Web Store (max 132 characters)."
+  },
+  "actionTitle": {
+    "message": "AI Quota Bar",
+    "description": "Tooltip of the toolbar button."
+  }
+}

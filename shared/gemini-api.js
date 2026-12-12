@@ -1,140 +1,156 @@
-globalThis.AIQuotaGeminiAPI = (() => {
+(() => {
   'use strict';
 
+  const API = globalThis.AIQuotaProviderAPI;
   const ORIGIN = 'https://gemini.google.com';
-  const RPC_ID = 'qpEbW';
-  const COMPUTE_ARGS = '[[[1,2]]]';
-  const COMPUTE_ACTION = 2;
-  const SHORT_WINDOW_MAX_MS = 6 * 60 * 60 * 1000;
-
-  function toNumber(value) {
-    if (value == null || value === '') return null;
-    const n = Number(value);
-    return Number.isFinite(n) ? n : null;
-  }
-
-  function clampPct(value) {
-    if (value == null || Number.isNaN(Number(value))) return null;
-    return Math.max(0, Math.min(100, Math.round(Number(value))));
-  }
-
-  function readToken(html, key) {
-    const match = new RegExp(`"${key}":"([^"]*)"`).exec(html);
-    return match ? match[1] : null;
-  }
+  const USAGE_PAGE_PATH = '/usage';
+  const QUERY_PATH = '/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery';
+  const FALLBACK_QUERY = {
+    signature: '2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=',
+    variables: {
+      includeUsageLimits: true,
+      g1Request: { entrypoints: ['GEMINI_USAGE_SETTINGS_UPGRADE_BANNER'] },
+      workspaceRequest: { recommendationsForSurfaceRequests: [] }
+    }
+  };
+  const PRELOAD_SCRIPT = /<script\b[^>]*\bdata-bg3-relay-preload\b[^>]*>([\s\S]*?)<\/script>/gi;
+  const SIGNATURE_REJECTED_STATUSES = [400, 404];
+  const POOL_KEYS = { GXU_FIVE_HOURLY: 'fiveHour', GXU_WEEKLY: 'weekly' };
+  let learnedQuery = null;
 
   function accountPrefix(pathname) {
     const match = /^\/u\/\d+(?=\/|$)/.exec(pathname || '');
     return match ? match[0] : '';
   }
 
-  async function fetchPageTokens(prefix) {
-    const res = await fetch(`${ORIGIN}${prefix}/app`, {
-      credentials: 'include',
-      cache: 'no-store',
-      redirect: 'follow'
-    });
-    if (/^https:\/\/accounts\.google\.com\//.test(res.url)) throw new Error('signed_out');
-    if (!res.ok) throw new Error(`page_http_${res.status}`);
-    const html = await res.text();
-    const at = readToken(html, 'SNlM0e');
-    if (!at) throw new Error('no_xsrf_token');
-    return { at, bl: readToken(html, 'cfb2h') || '', sid: readToken(html, 'FdrFJe') || '' };
-  }
-
-  function parseBatchResponse(text) {
-    for (const line of String(text || '').split('\n')) {
-      if (!line.startsWith('[')) continue;
-      let chunk;
-      try {
-        chunk = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(chunk)) continue;
-      for (const env of chunk) {
-        if (!Array.isArray(env) || env[0] !== 'wrb.fr' || env[1] !== RPC_ID) continue;
-        if (typeof env[2] !== 'string') {
-          const code = Array.isArray(env[5]) ? env[5][0] : 'unknown';
-          throw new Error(`rpc_error_${code}`);
-        }
-        return JSON.parse(env[2]);
-      }
+  function parseUsageResponse(text) {
+    let entries;
+    try {
+      entries = JSON.parse(String(text || '').trimStart().replace(/^\)\]\}'\s*/, ''));
+    } catch {
+      throw new Error('api_changed');
     }
-    throw new Error('no_rpc_payload');
+    return parseUsageEntries(entries);
   }
 
-  function toResetMs(value) {
-    if (!Array.isArray(value)) return null;
-    const seconds = toNumber(value[0]);
-    if (seconds == null || seconds <= 0) return null;
-    return seconds * 1000 + Math.round((toNumber(value[1]) || 0) / 1e6);
-  }
-
-  function usedPct(row) {
-    const remaining = toNumber(row[4]);
-    const limit = toNumber(row[5]);
-    if (remaining != null && limit != null && limit > 0) {
-      return (limit - remaining) / limit * 100;
+  function parseStreamedEntries(text) {
+    const trimmed = String(text || '').trim();
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      if (!trimmed.startsWith('[') || trimmed.endsWith(']')) throw new Error('api_changed');
     }
-    const pct = toNumber(row[2]);
-    if (pct == null) return null;
-    return pct > 0 && pct < 1 ? pct * 100 : pct;
+    try {
+      return JSON.parse(`${trimmed}]`);
+    } catch {
+      throw new Error('api_changed');
+    }
   }
 
-  function parseQuotaRows(payload, now = Date.now()) {
-    const rows = Array.isArray(payload) && Array.isArray(payload[0]) ? payload[0] : [];
-    const windows = rows
-      .filter((row) => Array.isArray(row) && Array.isArray(row[0]) && toNumber(row[0][1]) === COMPUTE_ACTION)
-      .map((row) => {
-        const used = usedPct(row);
-        return { remainingPct: used == null ? null : clampPct(100 - used), resetAt: toResetMs(row[3]) };
-      })
-      .filter((w) => w.remainingPct != null)
-      .sort((a, b) => (a.resetAt ?? Infinity) - (b.resetAt ?? Infinity));
-
+  function parseUsageEntries(entries) {
     const quota = { fiveHour: null, weekly: null };
-    if (windows.length >= 2) {
-      quota.fiveHour = windows[0];
-      quota.weekly = windows[windows.length - 1];
-    } else if (windows.length === 1) {
-      const only = windows[0];
-      const isWeekly = only.resetAt != null && only.resetAt - now > SHORT_WINDOW_MAX_MS;
-      quota[isWeekly ? 'weekly' : 'fiveHour'] = only;
+    for (const entry of Array.isArray(entries) ? entries : [entries]) {
+      const viewer = entry?.data?.viewer;
+      const pools = viewer?.if_can_see_usage_limits?.rpcs?.getUsageInfo?.pools ??
+        viewer?.rpcs?.getUsageInfo?.pools;
+      if (!Array.isArray(pools)) continue;
+      for (const pool of pools) {
+        const key = POOL_KEYS[pool?.poolType];
+        if (!key) continue;
+        const used = pool.percentageUsed;
+        if (!Number.isFinite(used) || used < 0 || used > 1) continue;
+        const resetAt = Date.parse(pool.gxu?.windowRefreshesAt);
+        quota[key] = {
+          remainingPct: 100 - Math.round(used * 100),
+          resetAt: Number.isFinite(resetAt) ? resetAt : null
+        };
+      }
     }
-    return quota;
-  }
-
-  async function fetchUsage(prefix = '') {
-    const tokens = await fetchPageTokens(prefix);
-    const query = new URLSearchParams({
-      rpcids: RPC_ID,
-      'source-path': '/app',
-      bl: tokens.bl,
-      'f.sid': tokens.sid,
-      hl: 'en',
-      _reqid: String(10000 + Math.floor(Math.random() * 90000)),
-      rt: 'c'
-    });
-    const body = new URLSearchParams({
-      'f.req': JSON.stringify([[[RPC_ID, COMPUTE_ARGS, null, 'generic']]]),
-      at: tokens.at
-    });
-    const res = await fetch(`${ORIGIN}${prefix}/_/BardChatUi/data/batchexecute?${query}`, {
-      method: 'POST',
-      credentials: 'include',
-      cache: 'no-store',
-      headers: {
-        'content-type': 'application/x-www-form-urlencoded;charset=UTF-8',
-        'x-same-domain': '1'
-      },
-      body
-    });
-    if (!res.ok) throw new Error(`usage_http_${res.status}`);
-    const quota = parseQuotaRows(parseBatchResponse(await res.text()));
     if (!quota.fiveHour && !quota.weekly) throw new Error('no_quota_data');
     return quota;
   }
 
-  return { accountPrefix, fetchUsage, parseBatchResponse, parseQuotaRows };
+  function readUsagePage(html) {
+    let quota = null;
+    let query = null;
+    let sawUsageData = false;
+    const streams = new Map();
+    for (const match of String(html || '').matchAll(PRELOAD_SCRIPT)) {
+      let payload;
+      try {
+        payload = JSON.parse(match[1]);
+      } catch {
+        continue;
+      }
+      for (const event of Array.isArray(payload?.events) ? payload.events : []) {
+        if (event?.kind !== 'chunk' || typeof event.chunk !== 'string') continue;
+        const id = String(event.id ?? '');
+        streams.set(id, (streams.get(id) || '') + event.chunk);
+      }
+      for (const expected of Array.isArray(payload?.expected) ? payload.expected : []) {
+        if (!query && typeof expected?.querySignature === 'string' && expected.querySignature) {
+          query = { signature: expected.querySignature, variables: expected.variables || FALLBACK_QUERY.variables };
+        }
+      }
+    }
+    for (const text of streams.values()) {
+      if (quota) break;
+      try {
+        quota = parseUsageEntries(parseStreamedEntries(text));
+      } catch (err) {
+        if (API.errorText(err) === 'no_quota_data') sawUsageData = true;
+      }
+    }
+    return { quota, query, sawUsageData };
+  }
+
+  function assertSignedIn(res) {
+    if (/^https:\/\/accounts\.google\.com\//.test(res.url || '')) throw new Error('signed_out');
+  }
+
+  async function fetchUsagePage(prefix) {
+    const res = await API.request(`${ORIGIN}${prefix}${USAGE_PAGE_PATH}`, { Accept: 'text/html' });
+    assertSignedIn(res);
+    return readUsagePage(await res.text());
+  }
+
+  async function runQuery(prefix, query) {
+    const url = new URL(`${ORIGIN}${prefix}${QUERY_PATH}`);
+    url.searchParams.set('query_signature', query.signature);
+    url.searchParams.set('variables', JSON.stringify(query.variables));
+    let res;
+    try {
+      res = await API.request(url.href);
+    } catch (err) {
+      const status = /^http_(\d+)$/.exec(API.errorText(err));
+      if (status && SIGNATURE_REJECTED_STATUSES.includes(Number(status[1]))) throw new Error('api_changed');
+      throw err;
+    }
+    assertSignedIn(res);
+    return parseUsageResponse(await res.text());
+  }
+
+  async function fetchUsage(context = {}) {
+    const prefix = accountPrefix(context.pathname);
+    if (learnedQuery) {
+      try {
+        return await runQuery(prefix, learnedQuery);
+      } catch (err) {
+        if (API.errorText(err) !== 'api_changed') throw err;
+        learnedQuery = null;
+      }
+    }
+    let page = null;
+    try {
+      page = await fetchUsagePage(prefix);
+    } catch (err) {
+      if (API.errorText(err) === 'signed_out') throw err;
+    }
+    if (page && page.query) learnedQuery = page.query;
+    if (page && page.quota) return page.quota;
+    if (page && page.sawUsageData) throw new Error('no_quota_data');
+    return runQuery(prefix, learnedQuery || FALLBACK_QUERY);
+  }
+
+  API.register('gemini', { fetchUsage, parseUsageResponse, readUsagePage, accountPrefix });
 })();

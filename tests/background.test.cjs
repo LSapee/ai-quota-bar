@@ -82,63 +82,199 @@ test('failed storage write does not poison later writes and returns an error', a
   assert.ok(h.stored.ai_quota_data_v1.chatgpt);
 });
 
-test('unknown providers and empty Gemini responses report failure', async () => {
+test('unknown providers and empty quota payloads report failure', async () => {
   const h = setup();
   const replies = h.dispatch({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: 'unknown' });
+  const empty = h.dispatch({ type: 'SAVE_PROVIDER_QUOTA', provider: 'gemini', data: {} });
+  const junk = h.dispatch({ type: 'SAVE_PROVIDER_QUOTA', provider: 'gemini', data: { fiveHour: 'x', weekly: [] } });
+  await flush();
   assert.equal(replies[0].error, 'invalid_provider');
-  const empty = h.dispatch({ type: 'GEMINI_USAGE_PARSED', data: {} });
   assert.equal(empty[0].error, 'no_quota_data');
+  assert.equal(junk[0].error, 'no_quota_data');
   assert.equal(h.writes, 0);
 });
 
-function geminiFetch(rows, calls = []) {
-  return async (url, init = {}) => {
-    calls.push({ url, init });
-    if (url.endsWith('/app')) {
-      return { ok: true, status: 200, url, text: async () => '{"SNlM0e":"xsrf","cfb2h":"bl-1","FdrFJe":"sid-1"}' };
-    }
-    const payload = JSON.stringify([rows]);
-    const line = JSON.stringify([['wrb.fr', 'qpEbW', payload, null, null, null, 'generic']]);
-    return { ok: true, status: 200, url, text: async () => `)]}'\n\n${line.length}\n${line}\n` };
-  };
-}
-
-test('Gemini syncs in background through the usage RPC without a tab', async () => {
+test('saved quota keeps only known fields with clamped values', async () => {
   const h = setup();
-  const now = Date.now();
-  const sec = (ms) => [Math.floor(ms / 1000), 0];
-  const calls = [];
-  h.setFetch(geminiFetch([
-    [[1, 2, null], 1, 3, sec(now + 7 * 24 * 3600e3), 97, 100],
-    [[1, 2, null], 1, 25, sec(now + 2 * 3600e3), 75, 100],
-    [[1, 1, null], 1, 90, sec(now + 3600e3), 10, 100]
-  ], calls));
-  const replies = h.dispatch({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: 'gemini' });
-  for (let i = 0; i < 10 && !replies.length; i++) await flush();
+  const replies = h.dispatch({ type: 'SAVE_PROVIDER_QUOTA', provider: 'claude', data: {
+    fiveHour: { remainingPct: 140, resetAt: 'soon', extra: 1 }, weekly: { remainingPct: '30', resetAt: 1900000000000 },
+    source: 'tab_api', error: null, injected: true, updatedAt: 1
+  } });
+  await flush();
   assert.equal(replies[0].ok, true);
-  assert.equal(replies[0].via, 'background');
-  const saved = h.stored.ai_quota_data_v1.gemini;
-  assert.equal(saved.fiveHour.remainingPct, 75);
-  assert.equal(saved.weekly.remainingPct, 97);
-  assert.equal(saved.source, 'background_api');
-  const rpc = calls.find((c) => c.url.includes('batchexecute'));
-  assert.ok(rpc.url.includes('rpcids=qpEbW'));
-  assert.equal(new URLSearchParams(rpc.init.body.toString()).get('at'), 'xsrf');
+  const saved = JSON.parse(JSON.stringify(h.stored.ai_quota_data_v1.claude));
+  assert.deepEqual(saved.fiveHour, { remainingPct: 100, resetAt: null });
+  assert.deepEqual(saved.weekly, { remainingPct: 30, resetAt: 1900000000000 });
+  assert.equal(saved.injected, undefined);
+  assert.ok(saved.updatedAt > 1);
 });
 
-test('Gemini usage fractions and single windows map to the right slot', () => {
+test('a provider tab cannot write another provider quota', async () => {
   const h = setup();
-  const now = 1_900_000_000_000;
-  const api = h.run('AIQuotaGeminiAPI');
-  const q = api.parseQuotaRows([[[[1, 2], 1, 0.4, [Math.floor((now + 3600e3) / 1000), 0]]]], now);
-  assert.equal(q.fiveHour.remainingPct, 60);
-  assert.equal(q.weekly, null);
-  const w = api.parseQuotaRows([[[[1, 2], 1, 10, [Math.floor((now + 48 * 3600e3) / 1000), 0]]]], now);
-  assert.equal(w.weekly.remainingPct, 90);
-  assert.equal(w.fiveHour, null);
-  assert.equal(api.accountPrefix('/u/2/app'), '/u/2');
-  assert.equal(api.accountPrefix('/app'), '');
-  assert.throws(() => api.parseBatchResponse(")]}'\n[[\"wrb.fr\",\"qpEbW\",null,null,null,[7]]]"), /rpc_error_7/);
+  const replies = h.dispatch({ type: 'SAVE_PROVIDER_QUOTA', provider: 'claude', data: quota },
+    { tab: { id: 1, url: 'https://chatgpt.com/c/1' } });
+  await flush();
+  assert.equal(replies[0].error, 'provider_mismatch');
+  assert.equal(h.writes, 0);
+});
+
+test('settings are validated and handler errors still reply', async () => {
+  const h = setup();
+  const replies = h.dispatch({ type: 'SAVE_SETTINGS', settings: {
+    enabled: { gemini: 'no', claude: false, evil: true }, providerOrder: ['chatgpt', 'x', 'chatgpt'],
+    displayMode: 'bogus', language: 'xx', syncIntervalMinutes: 1, extra: 1
+  } });
+  await flush(); await flush();
+  const saved = JSON.parse(JSON.stringify(replies[0].settings));
+  assert.deepEqual(saved.enabled, { gemini: true, claude: false, chatgpt: true });
+  assert.deepEqual(saved.providerOrder, ['chatgpt', 'gemini', 'claude']);
+  assert.equal(saved.displayMode, 'remaining');
+  assert.equal(saved.language, 'ko');
+  assert.equal(saved.syncIntervalMinutes, undefined);
+  assert.equal(saved.extra, undefined);
+  h.run("chrome.storage.local.get = async () => { throw new Error('storage_down'); }");
+  const state = h.dispatch({ type: 'GET_STATE' });
+  await flush(); await flush();
+  assert.deepEqual({ ...state[0] }, { ok: false, error: 'storage_down' });
+});
+
+const QUERY_PATH = '/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery';
+
+function geminiEntries(pools, nested = true) {
+  const rpcs = { getUsageInfo: { pools } };
+  const viewer = nested ? { if_can_see_usage_limits: { rpcs } } : { rpcs };
+  return [{ data: { viewer: {} } }, { data: { viewer } }];
+}
+
+function geminiResponse(pools, nested = true) {
+  return { ok: true, text: async () => ")]}'\n" + JSON.stringify(geminiEntries(pools, nested)) };
+}
+
+function usagePage({ pools, signature } = {}) {
+  const scripts = [];
+  if (pools) {
+    const [, entry] = geminiEntries(pools);
+    const chunk = `[${JSON.stringify({ ...entry, path: [] })}`;
+    scripts.push({ events: [{ id: 'usage:0', kind: 'chunk', chunk }] });
+  }
+  if (signature) {
+    scripts.push({ expected: [{ id: 'usage:0', querySignature: signature, variables: { includeUsageLimits: true } }] });
+  }
+  const html = '<html><body>' + scripts.map((payload) =>
+    `<script type="application/json" data-bg3-relay-preload nonce="n">${JSON.stringify(payload)}</script>`
+  ).join('') + '</body></html>';
+  return { ok: true, url: 'https://gemini.google.com/usage', text: async () => html };
+}
+
+test('Gemini reads limits from the /usage page preload and learns its query signature', async () => {
+  const h = setup();
+  const api = h.run("AIQuotaProviderAPI.get('gemini')");
+  const requests = [];
+  h.setFetch(async (url) => {
+    const request = new URL(url);
+    requests.push(request);
+    if (request.pathname === '/usage') {
+      return usagePage({ pools: [{ poolType: 'GXU_FIVE_HOURLY', percentageUsed: 0.16 }], signature: 'learned-sig' });
+    }
+    assert.equal(request.pathname, QUERY_PATH);
+    return geminiResponse([{ poolType: 'GXU_WEEKLY', percentageUsed: 0.1 }]);
+  });
+  const first = await api.fetchUsage({});
+  assert.equal(first.fiveHour.remainingPct, 84);
+  assert.equal(requests.length, 1);
+  const second = await api.fetchUsage({});
+  assert.equal(second.weekly.remainingPct, 90);
+  assert.equal(requests[1].searchParams.get('query_signature'), 'learned-sig');
+  assert.equal(requests.length, 2);
+});
+
+test('Gemini joins streamed /usage chunks with the same id', async () => {
+  const h = setup();
+  const api = h.run("AIQuotaProviderAPI.get('gemini')");
+  const [, entry] = geminiEntries([{ poolType: 'GXU_WEEKLY', percentageUsed: 0.2 }]);
+  const html = '<script type="application/json" data-bg3-relay-preload>' + JSON.stringify({ events: [
+    { id: 'usage:0', kind: 'chunk', chunk: '[{"data":{"viewer":{}},"path":[]}' },
+    { id: 'usage:0', kind: 'chunk', chunk: `,${JSON.stringify(entry)}]` }
+  ] }) + '</script>';
+  const page = api.readUsagePage(html);
+  assert.equal(page.quota.weekly.remainingPct, 80);
+  assert.equal(api.readUsagePage('<script data-bg3-relay-preload>{"events":[{"kind":"chunk","chunk":"[{broken"}]}</script>').quota, null);
+});
+
+test('Gemini re-reads /usage when the learned query signature is rejected', async () => {
+  const h = setup();
+  const api = h.run("AIQuotaProviderAPI.get('gemini')");
+  let pageVisits = 0;
+  h.setFetch(async (url) => {
+    const request = new URL(url);
+    if (request.pathname === '/usage') {
+      pageVisits++;
+      return usagePage({ pools: [{ poolType: 'GXU_WEEKLY', percentageUsed: 0.5 }], signature: `sig-${pageVisits}` });
+    }
+    return { ok: false, status: 400 };
+  });
+  await api.fetchUsage({});
+  const again = await api.fetchUsage({});
+  assert.equal(again.weekly.remainingPct, 50);
+  assert.equal(pageVisits, 2);
+});
+
+test('Gemini signed-out /usage redirect reports signed_out without querying', async () => {
+  const h = setup();
+  const api = h.run("AIQuotaProviderAPI.get('gemini')");
+  const paths = [];
+  h.setFetch(async (url) => {
+    paths.push(new URL(url).pathname);
+    return { ok: true, url: 'https://accounts.google.com/ServiceLogin', text: async () => '' };
+  });
+  await assert.rejects(api.fetchUsage({}), /signed_out/);
+  assert.deepEqual(paths, ['/usage']);
+});
+
+test('Gemini page without preload falls back to the query and stores named limits', async () => {
+  const h = setup();
+  const weeklyReset = new Date(Date.now() + 60000).toISOString();
+  const shortReset = new Date(Date.now() + 3600000).toISOString();
+  h.setFetch(async (url, init) => {
+    const request = new URL(url);
+    if (request.pathname === '/usage') return usagePage();
+    assert.equal(request.pathname, QUERY_PATH);
+    assert.equal(JSON.parse(request.searchParams.get('variables')).includeUsageLimits, true);
+    assert.equal(init.credentials, 'include');
+    return geminiResponse([
+      { poolType: 'GXU_WEEKLY', percentageUsed: 0.03, gxu: { windowRefreshesAt: weeklyReset } },
+      { poolType: 'OVERAGE_CREDITS', percentageUsed: 1 },
+      { poolType: 'GXU_FIVE_HOURLY', percentageUsed: 0.25, gxu: { windowRefreshesAt: shortReset } }
+    ]);
+  });
+  const replies = h.dispatch({ type: 'SYNC_ACTIVE_TAB_PROVIDER', provider: 'gemini' });
+  await flush();
+  assert.equal(replies[0].ok, true);
+  const saved = h.stored.ai_quota_data_v1.gemini;
+  assert.deepEqual(saved.fiveHour, { remainingPct: 75, resetAt: Date.parse(shortReset) });
+  assert.deepEqual(saved.weekly, { remainingPct: 97, resetAt: Date.parse(weeklyReset) });
+});
+
+test('Gemini conversation refresh keeps a lone weekly limit in its own slot', async () => {
+  const h = setup();
+  const api = h.run("AIQuotaProviderAPI.get('gemini')");
+  h.setFetch(async (url) => {
+    assert.ok(new URL(url).pathname.startsWith('/u/2/'));
+    return geminiResponse([{ poolType: 'GXU_WEEKLY', percentageUsed: 1 }], false);
+  });
+  const data = await api.fetchUsage({ pathname: '/u/2/app/conversation' });
+  assert.equal(data.fiveHour, null);
+  assert.equal(data.weekly.remainingPct, 0);
+  assert.equal(data.weekly.resetAt, null);
+});
+
+test('Gemini refresh with no usable pools preserves the saved reading', async () => {
+  const h = setup();
+  await h.run("saveProviderQuota('gemini', {weekly: {remainingPct: 55}})");
+  h.setFetch(async () => geminiResponse([{ poolType: 'GXU_WEEKLY', percentageUsed: null }]));
+  const result = await h.run("syncProviderNow('gemini')");
+  assert.equal(result.ok, false);
+  assert.equal(h.stored.ai_quota_data_v1.gemini.weekly.remainingPct, 55);
 });
 
 test('live refresh waits for the five-second limit then fetches fresh data', async () => {
@@ -203,7 +339,23 @@ test('hover, popup and CLI share one pending provider refresh using the active t
   assert.equal(popup[0].data.fiveHour.remainingPct, 42);
 });
 
-test('Gemini tab failure does not silently fetch a different default account', async () => {
+test('a broken tab falls back to the background using the tab account', async () => {
+  const h = setup();
+  h.run(`chrome.tabs.query = async () => [{id: 2, active: true, url: 'https://gemini.google.com/u/1/app'}];
+    chrome.tabs.sendMessage = async () => { throw new Error('Receiving end does not exist.'); };`);
+  const paths = [];
+  h.setFetch(async (url) => {
+    paths.push(new URL(url).pathname);
+    return geminiResponse([{ poolType: 'GXU_FIVE_HOURLY', percentageUsed: 0.5 }]);
+  });
+  const result = await h.run("syncProviderNow('gemini')");
+  assert.equal(result.ok, true);
+  assert.equal(result.via, 'background');
+  assert.deepEqual(paths, ['/u/1/usage', `/u/1${QUERY_PATH}`]);
+  assert.equal(h.stored.ai_quota_data_v1.gemini.source, 'background_api');
+});
+
+test('a tab with an unknown account does not fall back to the default account', async () => {
   const h = setup();
   h.run(`chrome.tabs.query = async () => [{id: 2, active: true}];
     chrome.tabs.sendMessage = async () => ({ok: false, error: 'signed_out'});`);
@@ -212,6 +364,25 @@ test('Gemini tab failure does not silently fetch a different default account', a
   const result = await h.run("syncProviderNow('gemini')");
   assert.equal(result.error, 'signed_out');
   assert.equal(requests, 0);
+});
+
+test('a rejected Gemini query signature reports api_changed', async () => {
+  const h = setup();
+  h.setFetch(async () => ({ ok: false, status: 400 }));
+  const result = await h.run("syncProviderNow('gemini')");
+  assert.match(result.error, /background:api_changed/);
+});
+
+test('periodic alarm syncs enabled Claude and ChatGPT tabs but never Gemini', async () => {
+  const h = setup();
+  h.stored.ai_quota_settings_v1 = { enabled: { gemini: true, claude: true, chatgpt: false } };
+  h.run(`
+    const synced = [];
+    chrome.tabs.query = async ({ url }) => [{ id: 3, url: url.replace('*', '') }];
+    syncProviderNow = async (p) => { synced.push(p); return { ok: true }; };
+  `);
+  await h.run('syncOpenProviders()');
+  assert.deepEqual([...h.run('synced')], ['claude']);
 });
 
 test('native status retries the host and reports a missing host as disconnected', async () => {

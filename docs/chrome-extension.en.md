@@ -85,7 +85,7 @@ The extension requests usage from each service with your signed-in browser sessi
 | --- | --- |
 | Claude | `/api/organizations/{id}/usage` |
 | ChatGPT | `/backend-api/wham/usage` |
-| Gemini | `/_/BardChatUi/data/batchexecute` (RPC `qpEbW`) |
+| Gemini | Usage data preloaded in the `/usage` page HTML. The extension learns the page's query signature and then uses `/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery` (`UsagePageQuery`) |
 
 These are not public APIs, so fetching can fail when a service changes. If Gemini fails, open its [usage page](https://gemini.google.com/usage) yourself. When the page is shown in Korean or English, the extension reads the values on screen.
 
