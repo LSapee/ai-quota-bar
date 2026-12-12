@@ -1,3 +1,6 @@
+_locales/en/messages.json
+_locales/ja/messages.json
+_locales/ko/messages.json
 background.js
 content.css
 icons/icon128.png
@@ -10,7 +13,11 @@ popup.js
 providers/chatgpt.js
 providers/claude.js
 providers/gemini.js
+shared/chatgpt-api.js
+shared/claude-api.js
 shared/format.js
 shared/gemini-api.js
 shared/i18n.js
+shared/provider-api.js
+shared/provider-runtime.js
 shared/ui.js
